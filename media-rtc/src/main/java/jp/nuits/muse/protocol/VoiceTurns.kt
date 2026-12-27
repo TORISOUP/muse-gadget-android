@@ -4,6 +4,28 @@ import org.json.JSONObject
 
 /** Submission IDs settle work on the wire. The working indicator has its own lifetime. */
 internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
+    var listener: VoiceTurnListener? = null
+    private var current: VoiceTurn? = null
+    private var pendingHandoffs = false
+    private var completedResponse = false
+    private val responses = mutableSetOf<String>()
+    private var inputItem: String? = null
+
+    fun input(item: String?) {
+        current = null
+        inputItem = item
+        pendingHandoffs = false
+        completedResponse = false
+        responses.clear()
+    }
+
+    fun completedIfDrained(drained: Boolean): VoiceTurn? {
+        val turn = current ?: return null
+        if (busy || pendingHandoffs || !completedResponse || responses.isNotEmpty() || !drained) return null
+        current = null
+        return turn
+    }
+
     private val active = linkedMapOf<String, String>()
     private val settled = mutableMapOf<String, String>()
     private val retired = mutableSetOf<String>()
@@ -28,7 +50,12 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
             val id = ReplyGate.identifier(event.opt("response_message_id"))
             val repeat = id != null && (id in retired || id in settled)
             val matched = id != null && settle(id)
-            if (!repeat) followBoundary(event.opt("async_handoffs_pending"))
+            if (!repeat) {
+                val pending = event.opt("async_handoffs_pending")
+                followBoundary(pending)
+                if ((pending is Int || pending is Long) && (pending as Number).toLong() >= 0)
+                    pendingHandoffs = pending.toLong() > 0
+            }
             matched
         }
         retired.retainAll(active.keys)
@@ -56,7 +83,13 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
             replyItem = item
             replyResponse = if (unmarked) openResponse else null
         }
+        val first = item !in active.values && item !in settled.values
         active[id] = item
+        if (first && listener != null && item == inputItem) {
+            val turn = VoiceTurn(item, id)
+            current = turn
+            listener?.onInputCommitted(turn)
+        }
         return true
     }
 
@@ -82,6 +115,20 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
 
     fun response(kind: String, response: JSONObject?) {
         val id = ReplyGate.identifier(response?.opt("id"))
+        if (listener != null && inputItem != null) {
+            val submission = ReplyGate.identifier(response?.opt("submission_message_id"))
+            val matches = submission == null || (active[submission] ?: settled[submission]) == inputItem
+            val key = id.orEmpty()
+            if (kind == "response.created" && matches) {
+                check(responses.size < 1024)
+                responses.add(key)
+            } else if (kind != "response.created" && responses.remove(key)) {
+                when (response?.opt("status")) {
+                    null, "completed" -> completedResponse = true
+                    else -> current = null
+                }
+            }
+        }
         if (kind == "response.created") {
             latestResponseId = id
             val submission = ReplyGate.identifier(response?.opt("submission_message_id"))

@@ -271,6 +271,15 @@ internal class VoicePlayback(
         return if (capacity == null) duration(next.pcm.size) else 0L
     }
 
+    fun drained(): Boolean {
+        observe()
+        return !held && waiting.isEmpty() && queue.isEmpty() &&
+            (room == null || sink.queuedBytes <= 0) &&
+            clock() >= maxOf(playingUntil, outputUntil + outputLatencyMs())
+    }
+
+    val callerItem get() = gate.item
+
     suspend fun drain() {
         val latency = synchronized(this) { outputLatencyMs() }
         val deadline = synchronized(this) { maxOf(clock(), outputUntil) + latency + duration(MAX_PLAYBACK_BYTES) + SETTLE_MS }
