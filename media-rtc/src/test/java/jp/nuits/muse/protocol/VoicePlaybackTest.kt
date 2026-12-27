@@ -30,6 +30,18 @@ class VoicePlaybackTest {
         .put("response", JSONObject().put("id", id)))
     private fun words(id: String, text: String) = playback.words(VoiceCallEvent.TranscriptDelta(id, text), text)
 
+    @Test fun drainRequiresDeviceAndAudibleTailToFinish() {
+        playback.audio(provider("p"), sound, true, null)
+        assertFalse(playback.drained())
+        playback.play()
+        now += 1000
+        assertFalse(playback.drained())
+        sink.queuedBytes = 0
+        assertFalse(playback.drained())
+        now += 1000
+        assertTrue(playback.drained())
+    }
+
     @Test fun onlyCurrentProviderWordsAndAudioSurviveReplacement() {
         hear()
         create("a")

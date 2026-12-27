@@ -8,12 +8,14 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
     private var current: VoiceTurn? = null
     private var pendingHandoffs = false
     private var completedResponse = false
+    private var interrupted = false
     private val responses = mutableSetOf<String>()
     private var inputItem: String? = null
 
     fun input(item: String?) {
         current = null
         inputItem = item
+        interrupted = false
         pendingHandoffs = false
         completedResponse = false
         responses.clear()
@@ -21,7 +23,7 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
 
     fun completedIfDrained(drained: Boolean): VoiceTurn? {
         val turn = current ?: return null
-        if (busy || pendingHandoffs || !completedResponse || responses.isNotEmpty() || !drained) return null
+        if (interrupted || busy || pendingHandoffs || !completedResponse || responses.isNotEmpty() || !drained) return null
         current = null
         return turn
     }
@@ -53,8 +55,10 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
             if (!repeat) {
                 val pending = event.opt("async_handoffs_pending")
                 followBoundary(pending)
-                if ((pending is Int || pending is Long) && (pending as Number).toLong() >= 0)
-                    pendingHandoffs = pending.toLong() > 0
+                if (pending is Int || pending is Long) {
+                    val count = (pending as Number).toLong()
+                    if (count >= 0) pendingHandoffs = count > 0
+                }
             }
             matched
         }
@@ -125,7 +129,7 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
             } else if (kind != "response.created" && responses.remove(key)) {
                 when (response?.opt("status")) {
                     null, "completed" -> completedResponse = true
-                    else -> current = null
+                    else -> interrupted = true
                 }
             }
         }
