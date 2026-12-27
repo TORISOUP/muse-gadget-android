@@ -14,6 +14,80 @@ class VoiceTurnsTest {
     private fun settle(id: String?, pending: Any? = null) = turns.turn(JSONObject().put("type", "hatch.voice.turn_settled")
         .put("response_message_id", id).put("async_handoffs_pending", pending))
 
+    private fun listen(): MutableList<VoiceTurn> {
+        val committed = mutableListOf<VoiceTurn>()
+        turns.listener = object : VoiceTurnListener {
+            override fun onInputCommitted(turn: VoiceTurn) { committed.add(turn) }
+        }
+        return committed
+    }
+
+    private fun reply(id: String, submission: String, status: String = "completed") {
+        val response = JSONObject().put("id", id).put("submission_message_id", submission)
+        turns.response("response.created", response)
+        turns.response("response.done", response.put("status", status))
+    }
+
+    @Test fun suppressedAndMalformedInputsDoNotCommit() {
+        val committed = listen()
+        turns.input("old")
+        turns.input(null)
+        start("a", "old")
+        assertThrows(IllegalArgumentException::class.java) { start("", "new") }
+        assertTrue(committed.isEmpty())
+        assertNull(turns.completedIfDrained(true))
+    }
+
+    @Test fun cancelledFailedAndIncompleteResponsesCannotComplete() {
+        listen()
+        for (status in listOf("cancelled", "failed", "incomplete")) {
+            turns.input(status)
+            start(status)
+            reply(status, status, status)
+            settle(status)
+            assertNull(turns.completedIfDrained(true))
+        }
+    }
+
+    @Test fun previousTurnCannotFinishTheNextInput() {
+        val committed = listen()
+        turns.input("old")
+        start("old")
+        settle("old")
+        turns.input("new")
+        start("new")
+        reply("late", "old")
+        settle("new")
+        assertNull(turns.completedIfDrained(true))
+        reply("fresh", "new")
+        assertEquals(committed.last(), turns.completedIfDrained(true))
+    }
+
+    @Test fun missingOrOutOfOrderReplyDoesNotCompletePrematurely() {
+        listen()
+        turns.input("item")
+        start("item")
+        settle("item")
+        val response = JSONObject().put("id", "r")
+        turns.response("response.done", response)
+        assertNull(turns.completedIfDrained(true))
+        turns.response("response.created", response)
+        assertNull(turns.completedIfDrained(true))
+        turns.response("response.completed", response)
+        assertEquals(VoiceTurn("item", "item"), turns.completedIfDrained(true))
+    }
+
+    @Test fun inputReplacementInvalidatesPendingPlayback() {
+        listen()
+        turns.input("a")
+        start("a")
+        reply("r", "a")
+        settle("a")
+        assertNull(turns.completedIfDrained(false))
+        turns.input(null)
+        assertNull(turns.completedIfDrained(true))
+    }
+
     @Test fun waitForAllResponsesAndPlaybackOfTheAcceptedInput() {
         val committed = mutableListOf<VoiceTurn>()
         turns.listener = object : VoiceTurnListener {
