@@ -14,6 +14,31 @@ class VoiceTurnsTest {
     private fun settle(id: String?, pending: Any? = null) = turns.turn(JSONObject().put("type", "hatch.voice.turn_settled")
         .put("response_message_id", id).put("async_handoffs_pending", pending))
 
+    @Test fun waitForAllResponsesAndPlaybackOfTheAcceptedInput() {
+        val committed = mutableListOf<VoiceTurn>()
+        turns.listener = object : VoiceTurnListener {
+            override fun onInputCommitted(turn: VoiceTurn) { committed.add(turn) }
+        }
+        turns.input("i")
+        start("a", "i")
+        start("alias", "i")
+        start("a", "i")
+        assertEquals(listOf(VoiceTurn("i", "a")), committed)
+        val response = JSONObject().put("id", "r")
+        turns.response("response.created", response)
+        settle("alias", 1)
+        assertNull(turns.completedIfDrained(true))
+        turns.response("response.done", response)
+        assertNull(turns.completedIfDrained(true))
+        turns.response("response.created", response)
+        settle(null, 0)
+        assertNull(turns.completedIfDrained(true))
+        turns.response("response.completed", response)
+        assertNull(turns.completedIfDrained(false))
+        assertEquals(committed.single(), turns.completedIfDrained(true))
+        assertNull(turns.completedIfDrained(true))
+    }
+
     @Test fun aliasesSettleInOrderWithoutRemovingNewerWork() {
         assertTrue(start("a", "first"))
         assertTrue(start("b", "second"))

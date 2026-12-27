@@ -76,3 +76,7 @@ suspend fun talk(store: GadgetStateStore, vmId: String, threadId: String?): Stri
 ## Voice silence limits
 
 `CallSilenceTimer { seconds -> ... }` keeps the 7/15/30 second defaults. Use `CallSilenceTimer(CallSilenceConfig(3000, 5000, 10000)) { seconds -> ... }` for initial, normal and question waits in milliseconds. All limits must be positive.
+
+## Voice input lifecycle
+
+Register a VoiceTurnListener via setTurnListener before run. onInputCommitted identifies the accepted caller item. Call stopInput() to permanently stop reading and sending PCM for that call. The source owner must release the microphone. onPlaybackCompleted follows normal settlement and output drain. Interrupted turns may never complete. Keep callbacks short and use the normal call cleanup path on errors. The overall timeout remains in force.

@@ -291,6 +291,18 @@ class RealtimeVoiceCall(
     private val readyMs = timeoutMs(readyTimeoutSec)
     private val mic = MicInput(micThreshold, collectMicStats, speechTimeoutSec, speechAfterBytes)
     private val turns = VoiceTurns(onEvent)
+    private val inputStopped = CompletableDeferred<Unit>()
+    val isInputStopped get() = inputStopped.isCompleted
+
+    /** Permanently stop microphone input for this call. Output and control traffic continue. */
+    fun stopInput() { inputStopped.complete(Unit) }
+
+    /** Register before starting the call. */
+    fun setTurnListener(listener: VoiceTurnListener?) {
+        check(!::playback.isInitialized)
+        turns.listener = listener
+    }
+
     private val ready = CompletableDeferred<Unit>()
     private val stop = CompletableDeferred<String>()
     private lateinit var playback: VoicePlayback
@@ -321,6 +333,7 @@ class RealtimeVoiceCall(
         val failure: Throwable?
         synchronized(playback) {
             response = playback.response
+            turns.input(null)
             failure = runCatching { playback.interrupt() }.exceptionOrNull()
         }
         try {
@@ -401,11 +414,13 @@ class RealtimeVoiceCall(
         if (!ready.isCompleted) throw IOException("Voice stream ended before readiness")
         ended = true
         playback.drain()
+        notifyCompletion()
         return result
     }
 
     private fun handle(event: JSONObject): Boolean {
         val kind = event.opt("type") as? String ?: throw IOException("Voice event has no type")
+        if (kind == "input_audio_buffer.speech_started" && isInputStopped) return true
         when (kind) {
             "error" -> {
                 val error = requireNotNull(event.optJSONObject("error")) { "Invalid voice error event" }
@@ -455,7 +470,9 @@ class RealtimeVoiceCall(
                 if (text != null) playback.words(VoiceCallEvent.TranscriptDone(turns.latestResponseId, text), text)
             }
         }
+        val previous = playback.callerItem
         playback.event(event)
+        if (turns.listener != null && previous != playback.callerItem) turns.input(playback.callerItem)
         val pcm = extractAudioFromEvent(event)
         if (pcm != null && pcm.isNotEmpty()) playback.audio(event, pcm, ready.isCompleted, turns.latestResponseId)
         return true
@@ -472,8 +489,15 @@ class RealtimeVoiceCall(
         var eof = false
         while (true) {
             currentCoroutineContext().ensureActive()
-            if (ended) awaitCancellation()
-            val raw = if (eof) null else source.nextFrame()
+            if (ended || isInputStopped) awaitCancellation()
+            val raw = if (eof) null else coroutineScope {
+                val read = async(start = CoroutineStart.UNDISPATCHED) { source.nextFrame() }
+                select<ByteArray?> {
+                    inputStopped.onAwait { read.cancel(); null }
+                    read.onAwait { it }
+                }
+            }
+            if (isInputStopped) awaitCancellation()
             eof = raw == null
             val bytes = raw ?: ByteArray(FRAME_BYTES)
             require(bytes.size in 2..FRAME_BYTES && bytes.size % 2 == 0) { "Expected 1-960 PCM16LE samples" }
@@ -503,7 +527,7 @@ class RealtimeVoiceCall(
                     .put("audio", Base64.getEncoder().encodeToString(frame.pcm))
                     .put("send_timestamp_ms", System.currentTimeMillis())) {
                     synchronized(playback) {
-                        if (ended || epoch != playback.epoch || playback.gated) throw Gated()
+                        if (isInputStopped || ended || epoch != playback.epoch || playback.gated) throw Gated()
                         started = monotonicMs()
                     }
                 }
@@ -537,6 +561,12 @@ class RealtimeVoiceCall(
         }
     }
 
+    private fun notifyCompletion() {
+        if (turns.listener == null || stop.isCompleted) return
+        val completed = synchronized(playback) { turns.completedIfDrained(playback.drained()) }
+        if (completed != null && !stop.isCompleted) turns.listener?.onPlaybackCompleted(completed)
+    }
+
     private suspend fun watchdog(started: Long): String {
         while (true) {
             val now = monotonicMs()
@@ -545,13 +575,14 @@ class RealtimeVoiceCall(
             if (!ready.isCompleted && elapsed >= readyMs) throw SocketTimeoutException("Voice readiness timed out")
             synchronized(playback) {
                 playback.observe()
-                if (ready.isCompleted) {
+                if (ready.isCompleted && !isInputStopped) {
                     val expired = silenceTimer?.expired(turns.busy || turns.working || playback.held || playback.speaking, now)
                         ?: (!turns.busy && now - playback.lastActivity() >= idleMs)
                     if (expired) return "idle_timeout"
                 }
             }
-            if (mic.noSpeech) return "no_speech"
+            notifyCompletion()
+            if (!isInputStopped && mic.noSpeech) return "no_speech"
             delay(minOf(100L, idleMs, overallMs - elapsed, if (ready.isCompleted) Long.MAX_VALUE else readyMs - elapsed))
         }
     }
