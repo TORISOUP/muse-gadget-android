@@ -72,6 +72,12 @@ class AndroidPcm24kTrack(
     private var written = 0L
     private var lastHead = 0L
     private var headWrap = 0L
+    private var writes = 0
+    private var emptyBeforeWrite = 0
+    private var maxWriteNs = 0L
+    private var discardedBytes = 0L
+    private var firstQueue = 0
+    private var lowQueue = Int.MAX_VALUE
 
     override val queuedBytes: Int
         @Synchronized get() {
@@ -85,18 +91,28 @@ class AndroidPcm24kTrack(
     @Synchronized
     override fun writePcm(pcm: ByteArray): Int {
         require(pcm.size in 2..FRAME && pcm.size % 2 == 0)
-        if (queuedBytes + pcm.size > queueCapacityBytes) throw IOException("Audio playback queue full")
+        val queued = queuedBytes
+        if (writes > 0) {
+            lowQueue = minOf(lowQueue, queued)
+            if (queued == 0) emptyBeforeWrite++
+        }
+        val start = System.nanoTime()
+        if (queued + pcm.size > queueCapacityBytes) throw IOException("Audio playback queue full")
         val bytes = if (ratio == 2) upsampler.feed(pcm) else pcm
         val count = track.write(bytes, 0, bytes.size, AudioTrack.WRITE_NON_BLOCKING)
         if (count > 0) written += count / 2
         if (count != bytes.size) throw IOException("Incomplete AudioTrack write ($count)")
-        return queuedBytes
+        maxWriteNs = maxOf(maxWriteNs, System.nanoTime() - start)
+        val pending = queuedBytes
+        if (writes++ == 0) firstQueue = pending
+        return pending
     }
 
     @Synchronized
     override fun flushPcm(): Int {
         if (released) return 0
         val discarded = queuedBytes
+        discardedBytes += discarded
         track.pause()
         track.flush()
         written = 0
@@ -115,6 +131,10 @@ class AndroidPcm24kTrack(
             track.pause()
             track.flush()
             track.stop()
+            if (writes > 0) android.util.Log.d("MusePlayback",
+                "writes=$writes underruns=${track.underrunCount} emptyBeforeWrite=$emptyBeforeWrite " +
+                    "firstBytes=$firstQueue minBytes=${if (writes > 1) lowQueue else 0} " +
+                    "maxWriteUs=${maxWriteNs / 1000} discardedBytes=$discardedBytes")
         } finally {
             track.release()
         }
