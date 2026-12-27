@@ -72,3 +72,7 @@ suspend fun talk(store: GadgetStateStore, vmId: String, threadId: String?): Stri
 
 - BLE の再設定に限り `start(force = true)` を使う。既定は現在の接続での確認。Wi-Fi 設定をアプリに委ねるときは `mode = ProvisioningMode.CONFIGURE_WIFI` と `wifiSetup` を同時に渡す。`TOKENS_ONLY` は接続確認を行わないため `SavedPairing.vmVerifiedAtSetup` が false になる。
 - 独自の `SoundPlayer` は `interruptions: Long` を持ち、通話開始・消音・停止で増やす。`play(mp3, limitMs, beforeStart)` の準備完了後、再生直前に `beforeStart()` を呼ぶ。消音時は `State.MUTED` を返す。MP3 の上限は 512 KiB、ダウンロードは45秒、再生は30秒。取得が終わるまでの中断でも古い音を再生しない。
+
+## Voice silence limits
+
+`CallSilenceTimer { seconds -> ... }` keeps the 7/15/30 second defaults. Use `CallSilenceTimer(CallSilenceConfig(3000, 5000, 10000)) { seconds -> ... }` for initial, normal and question waits in milliseconds. All limits must be positive.

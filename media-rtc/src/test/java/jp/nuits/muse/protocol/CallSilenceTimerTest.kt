@@ -6,6 +6,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CallSilenceTimerTest {
+    @Test fun configuredLimitsAreIndependentOfPhase() {
+        val ticks = mutableListOf<Int>()
+        val timer = CallSilenceTimer(CallSilenceConfig(3000, 5000, 7000)) { ticks.add(it) }
+        for (i in 0..2) assertFalse(timer.expired(false, i * 1000L))
+        assertEquals(listOf(3, 2, 1), ticks)
+        assertTrue(timer.expired(false, 3000))
+        timer.reply("Really?")
+        timer.expired(true, 4000)
+        timer.expired(false, 5000)
+        assertFalse(timer.expired(false, 11999))
+        assertTrue(timer.expired(false, 12000))
+        timer.speech()
+        timer.expired(false, 13000)
+        assertTrue(timer.expired(false, 18000))
+    }
+
+    @Test fun positiveLimitsRequired() {
+        for (bad in listOf(0L, -1L)) {
+            assertTrue(runCatching { CallSilenceConfig(initialTimeoutMs = bad) }.isFailure)
+            assertTrue(runCatching { CallSilenceConfig(normalTimeoutMs = bad) }.isFailure)
+            assertTrue(runCatching { CallSilenceConfig(questionTimeoutMs = bad) }.isFailure)
+        }
+    }
+
     private val shown = mutableListOf<Int>()
     private val timer = CallSilenceTimer { shown.add(it) }
 
