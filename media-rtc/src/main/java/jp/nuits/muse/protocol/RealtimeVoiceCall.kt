@@ -291,11 +291,11 @@ class RealtimeVoiceCall(
     private val readyMs = timeoutMs(readyTimeoutSec)
     private val mic = MicInput(micThreshold, collectMicStats, speechTimeoutSec, speechAfterBytes)
     private val turns = VoiceTurns(onEvent)
-    private val inputStopped = CompletableDeferred<Unit>()
-    val isInputStopped get() = inputStopped.isCompleted
+    private val inputStopped = VoiceInputStop()
+    val isInputStopped get() = inputStopped.stopped
 
     /** Permanently stop microphone input for this call. Output and control traffic continue. */
-    fun stopInput() { inputStopped.complete(Unit) }
+    fun stopInput() { inputStopped.stop() }
 
     /** Register before starting the call. */
     fun setTurnListener(listener: VoiceTurnListener?) {
@@ -420,7 +420,8 @@ class RealtimeVoiceCall(
 
     private fun handle(event: JSONObject): Boolean {
         val kind = event.opt("type") as? String ?: throw IOException("Voice event has no type")
-        if (kind == "input_audio_buffer.speech_started" && isInputStopped) return true
+        if (isInputStopped && (kind == "input_audio_buffer.speech_started" ||
+                kind == "hatch.voice.input_suppressed")) return true
         when (kind) {
             "error" -> {
                 val error = requireNotNull(event.optJSONObject("error")) { "Invalid voice error event" }
@@ -490,13 +491,7 @@ class RealtimeVoiceCall(
         while (true) {
             currentCoroutineContext().ensureActive()
             if (ended || isInputStopped) awaitCancellation()
-            val raw = if (eof) null else coroutineScope {
-                val read = async(start = CoroutineStart.UNDISPATCHED) { source.nextFrame() }
-                select<ByteArray?> {
-                    inputStopped.onAwait { read.cancel(); null }
-                    read.onAwait { it }
-                }
-            }
+            val raw = if (eof) null else inputStopped.read(source)
             if (isInputStopped) awaitCancellation()
             eof = raw == null
             val bytes = raw ?: ByteArray(FRAME_BYTES)
