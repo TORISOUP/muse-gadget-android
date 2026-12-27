@@ -8,4 +8,3 @@ interface VoiceTurnListener {
     fun onInputCommitted(turn: VoiceTurn) {}
     fun onPlaybackCompleted(turn: VoiceTurn) {}
 }
-
