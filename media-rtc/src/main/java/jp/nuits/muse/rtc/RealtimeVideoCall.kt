@@ -116,6 +116,7 @@ class RealtimeVideoCall(
             media?.close()
             val joined = withTimeoutOrNull(minOf(1000, admission.timeout)) { workers?.join(); true }
             sinkRef = null
+            android.util.Log.d("MusePlayback", playback.diagnostics())
             playback.reset()
             try {
                 sink.flushPcm()

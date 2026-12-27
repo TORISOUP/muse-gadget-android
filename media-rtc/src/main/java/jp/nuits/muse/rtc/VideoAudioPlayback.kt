@@ -25,12 +25,19 @@ internal class VideoAudioPlayback(
     private var pacingDeadline = 0L
     private var priming = true
     private var hadPending = false
+    private var lastArrival = 0L
+    private var maxGap = 0L
+    private var rebuffers = 0
+
+    fun diagnostics() = "maxDecodedGapMs=$maxGap rebuffers=$rebuffers"
     @Volatile var dropped = 0L
         private set
 
     @Synchronized
     fun enqueue(pcm: ByteArray) {
         val now = clock()
+        if (lastArrival != 0L) maxGap = maxOf(maxGap, now - lastArrival)
+        lastArrival = now
         var offset = 0
         while (offset < pcm.size) {
             val end = minOf(offset + RealtimeVoiceCall.FRAME_BYTES, pcm.size)
@@ -84,7 +91,10 @@ internal class VideoAudioPlayback(
             if (pending + next.pcm.size > capacity) return 5L
             if (buffered) {
                 val target = minOf(capacity.toLong(), TARGET_MS * BYTES_PER_MS)
-                if (pending == 0 && hadPending) priming = true
+                if (!priming && pending == 0 && hadPending) {
+                    rebuffers++
+                    priming = true
+                }
                 // Bound the wait from arrival, even for a single short final packet.
                 if (priming && pending == 0 && bytes < target && now - next.received < TARGET_MS)
                     return minOf(5L, TARGET_MS - (now - next.received))
