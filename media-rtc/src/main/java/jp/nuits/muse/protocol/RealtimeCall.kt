@@ -20,6 +20,8 @@ interface VoicePcmSource {
     fun backlogBytes(): Int? = null
     /** Capture latency in ms from microphone to nextFrame(); capped at MAX_DEVICE_LATENCY_MS. */
     val inputLatencyMs: Long get() = 0L
+    /** Live automatic preamp scale (>= 1.0) already applied to [nextFrame], so speech-activity detection stays gain-invariant. */
+    val autoGainScale: Double get() = 1.0
 }
 
 interface VoicePcmSink {

@@ -101,6 +101,7 @@ internal fun exerciseVoice(p: JSONObject): JSONObject = runBlocking {
                 .put("ack", call.endCallAcknowledged).put("drain", call.mediaDrainIncomplete)
                 .put("errors", call.advisoryErrorCount).put("cleanup", call.cleanupError?.message)
                 .put("sent", call.micStats!!.sentSamples).put("muted", call.micStats!!.mutedSamples)
+                .put("gated", call.micStats!!.gatedSamples)
             results.put(name, result.put("events", events).put("flushes", flushes).put("output", output))
         }
     } finally {

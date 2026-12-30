@@ -15,7 +15,10 @@ class ApiReachabilityTest {
         val v4 = InetAddress.getByName("127.0.0.1")
         val v6 = InetAddress.getByName("::1")
         val other = InetAddress.getByName("127.0.0.2")
-        for ((live, closed) in listOf(v4 to v6, v6 to v4, v4 to other)) {
+        // macOS routes only 127.0.0.1 on lo0: a connect to 127.0.0.2 times out there instead of being refused.
+        val otherLoopback = runCatching { ServerSocket(0, 1, other).close() }.isSuccess
+        val pairs = listOf(v4 to v6, v6 to v4) + if (otherLoopback) listOf(v4 to other) else emptyList()
+        for ((live, closed) in pairs) {
             ServerSocket(0, 2, live).use { listener ->
                 fun check(vararg ips: InetAddress) =
                     ApiReachability.direct(2000, listener.localPort) { ips.toList() }
@@ -131,6 +134,58 @@ class ApiReachabilityTest {
         for (verified in listOf(false, true)) {
             val record = saved.copy(vmVerifiedAtSetup = verified)
             assertEquals(record, SavedPairing.fromJson(record.toJson()))
+        }
+    }
+
+    @Test fun validPairingIsCachedInMemoryAndInvalidatedOnStoreOrExternalChanges() {
+        val dir = Files.createTempDirectory("pair-cache").toFile()
+        try {
+            val store = GadgetStateStore(dir)
+            val first = SavedPairing("acc1", "ref1", "device", "", "", "", "", 0, "none", "gadget-123abc")
+            val second = SavedPairing("acc2", "ref2", "device", "", "", "", "", 0, "none", "gadget-123abc")
+            store.saveNewPairing(first)
+            val read1 = store.pairingState()
+            val read2 = store.pairingState()
+            assertSame(read1, read2)
+            assertTrue(store.pairingMatchesOwner(first.pairingId))
+
+            // Another store instance replacing pairing.json atomically with identical byte length must bust cache.
+            GadgetStateStore(dir).saveNewPairing(second)
+            assertEquals(second, store.loadPairing())
+            assertFalse(store.pairingMatchesOwner(first.pairingId))
+
+            // Rejection and unpair bust cache immediately.
+            store.markRejected(second)
+            assertEquals(SavedPairingState.REJECTED, store.pairingState().state)
+            store.unpair()
+            assertEquals(SavedPairingState.GONE, store.pairingState().state)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun corruptRejectMarkRecoversOnForcedSetupAndRevocationHoldsInMemory() {
+        val dir = Files.createTempDirectory("pair-recover").toFile()
+        try {
+            val store = GadgetStateStore(dir)
+            val first = SavedPairing("acc1", "ref1", "device", "", "", "", "", 0, "none", "gadget-123abc")
+            val replacement = SavedPairing("acc2", "ref2", "device", "", "", "", "", 0, "none", "gadget-123abc")
+            store.saveNewPairing(first)
+            dir.resolve("rejected.json").writeText("{corrupt")
+            assertEquals(SavedPairingState.UNCLEAR, store.pairingState().state)
+            assertThrows(AlreadyPairedException::class.java) { store.preparePairing(force = false) }
+            val expected = store.preparePairing(force = true).third
+            assertEquals(first.pairingId, expected)
+            assertTrue(store.commitPairing(expected, replacement))
+            assertEquals(replacement, store.loadPairing())
+            assertFalse(dir.resolve("rejected.json").exists())
+
+            // Even if rejected.json cannot be written (directory occupies path), reject holds in memory.
+            dir.resolve("rejected.json").mkdir()
+            store.reject(replacement, hold = false)
+            assertNull(store.loadPairing())
+        } finally {
+            dir.deleteRecursively()
         }
     }
 }

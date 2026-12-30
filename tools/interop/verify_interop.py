@@ -435,6 +435,8 @@ def verify_extra(kt, sdk_dir: Path) -> None:
     for path in ("linux/tests/vectors/link_pairing_v5.json", "protocols/test-vectors/vm-select-v1.json"):
         bundled = REPO_ROOT / "media-rtc/src/test/resources/vectors" / Path(path).name
         assert bundled.read_text(encoding="utf-8") == (sdk_dir / path).read_text(encoding="utf-8"), path
+    core_roots = REPO_ROOT / "core/src/test/resources/vectors/distrusted_roots.pem"
+    assert core_roots.read_text(encoding="utf-8") == (sdk_dir / "linux/tests/vectors/distrusted_roots.pem").read_text(encoding="utf-8")
     print("PASS: bundled vectors")
 
     from unittest.mock import patch

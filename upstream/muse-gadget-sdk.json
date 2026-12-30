@@ -1,9 +1,9 @@
 {
   "repo": "https://github.com/meta/muse-gadget-sdk.git",
   "branch": "main",
-  "baselineCommit": "09963075c537b223af5fca84a35e59fd831d0272",
-  "baselineCommitDate": "2026-12-25T12:28:22-08:00",
-  "baselineSubject": "esp32: Traditional Chinese captions in Noto Sans TC (#952)",
+  "baselineCommit": "78ae4c3dacc064ba5125db3628674cc7213da164",
+  "baselineCommitDate": "2026-12-30T00:15:25-08:00",
+  "baselineSubject": "linux: let full-duplex video calls stop during buffered microphone input (#1012)",
   "scopeRules": [
     {
       "patterns": [
@@ -227,19 +227,35 @@
         "esp32/main/voice_muse_chat.*",
         "esp32/main/voice_player.*",
         "esp32/components/muse/muse_link.*",
+        "esp32/components/muse/muse_voice.c",
         "esp32/components/muse/muse_voice_call.*",
+        "esp32/components/muse/muse_voice_call_priv.h",
+        "esp32/components/muse/muse_wakeword_glue.*",
         "esp32/components/muse/muse_latest_reply.*",
         "esp32/components/muse/muse_tts.h",
         "esp32/components/muse/muse_server_hosts.h",
         "esp32/components/muse/muse_error_report.*",
+        "esp32/main/wake_word.*",
+        "esp32/main/voice.*",
         "esp32/tests/*pairing*",
         "esp32/tests/*noise*",
-        "esp32/tests/*latest_reply*"
+        "esp32/tests/*latest_reply*",
+        "esp32/tests/test_wake_word_config.py",
+        "esp32/tests/test_muse_wakeword.py",
+        "esp32/tests/muse_wakeword*",
+        "esp32/tests/test_muse_ptt_ui.py",
+        "esp32/tests/muse_ptt_voice_harness.c",
+        "esp32/tests/voice_pe_call_harness.c",
+        "esp32/tests/test_link_device_description.py",
+        "xplat/mg_link_setup/*",
+        "xplat/mg_link_setup/**/*"
       ],
       "category": "review_test",
       "kotlinTargets": [
         "core/src/main/java/jp/nuits/muse/protocol",
-        "media-rtc/src/main/java/jp/nuits/muse"
+        "media-rtc/src/main/java/jp/nuits/muse",
+        "wakeword/src/main",
+        "native/wakeword"
       ]
     },
     {

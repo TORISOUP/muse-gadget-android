@@ -38,7 +38,7 @@ FEATURES = [
     ("service cli doctor",
      "service doctor doctor_output token_rotation",
      "GadgetService ServiceEvent RotationGate AuthRejectionGate checkCredentials diagnose",
-     "verify_linux rotateAtThreeHoursAndWaitFiveMinutesAfterRejection stopAndCancellationWaitAtMostEightSecondsForSave refusedAfterInterruptedRotationKeepsOnlyANote reconnectWakeAndOwnerChangesRevokeOldSessions"),
+     "verify_linux rotateAtThreeHoursAndWaitFiveMinutesAfterRejection stopAndCancellationWaitAtMostEightSecondsForSave refusedAfterInterruptedRotationKeepsOnlyANote reconnectWakeAndOwnerChangesRevokeOldSessions slowTeardownAfterUnpairedNotificationPreservesUnpairedDisconnectOutcome unpairingRevokesTokensRotatedWhileConnectedButNeverAnotherOwner"),
     ("device_guide commands executor",
      "command_guard commands executor",
      "Command CommandDispatcher DeviceDescription CommandSlots deviceHealth",
@@ -54,28 +54,41 @@ FEATURES = [
     ("voice_call voice_gate",
      "voice_call voice_cli voice_endpointing voice_events voice_gate voice_input_fence voice_lifecycle voice_lineage voice_quiet_input voice_startup voice_transport",
      "RealtimeVoiceCall ReplyGate VoiceCallEvent VoiceTurns VoicePlayback withCallSession CallAdmission isEndCallAcknowledged",
-     "verify_voice retryRequiresStrictAcknowledgement handlesEverySplitIncludingMultibyteAndCrLf aliasesSettleInOrderWithoutRemovingNewerWork onlyCurrentProviderWordsAndAudioSurviveReplacement deviceOutputAndInputLatencyExtendHalfDuplexGateFlushAndDrain callsRequireOneExactMatchEvenWhenVmHasOnlyUrl"),
+     "verify_voice retryRequiresStrictAcknowledgement handlesEverySplitIncludingMultibyteAndCrLf aliasesSettleInOrderWithoutRemovingNewerWork waitForAllResponsesAndPlaybackOfTheAcceptedInput onlyCurrentProviderWordsAndAudioSurviveReplacement deviceOutputAndInputLatencyExtendHalfDuplexGateFlushAndDrain callsRequireOneExactMatchEvenWhenVmHasOnlyUrl"),
     ("voice_audio",
      "voice_audio",
-     "VoicePcmSource VoicePcmSink AndroidPcm24kTrack WavAudio MicInput checkAudio",
+     "VoicePcmSource VoicePcmSink AndroidPcm24kTrack AndroidMic24kCapture CapturedPcmFrame MicPcmConditioner WavAudio MicInput checkAudio",
      "verify_wav wavReadChecksDeclaredLength wavReadUnknownLength wavReadLargeDeclaredLengthIsNotPlaceholder wavReadNonseekableInput "
      "micThresholdIsCheckedBeforeCapture discardedSpeechDoesNotOpenOrExtendTheMicTail "
-     "microphoneStatsAndFalseWakeIgnorePrerollAndEof impulseMatchesVoiceAudioAcrossOddBoundaries"),
+     "microphoneStatsAndFalseWakeIgnorePrerollAndEof impulseMatchesVoiceAudioAcrossOddBoundaries "
+     "removesDcOffsetWithoutStartupSpikeAndAmplifiesQuietSpeechBand "
+     "autoGainBoostsQuietFarFieldSpeechWhileKeepingIdleNoiseBelowActivityGate "
+     "sustainedAmbientElevationRelevelsAfterHoldAndTapImpulseRecoversWithinSettle "
+     "lastFrameAutoGainScaleTracksEffectivePerFrameBoostDuringMidFrameDucking "
+     "roomNoiseIsNeverSpeechHoweverItsLevelSteps tonesBeepsAndTheirSequencesAreNotSpeech theFrameSizeOfTheSourceDoesNotChangeTheResult "
+     "quietSyllablesAreSpeechOnEveryPath thePreRollDoesNotLendItsLastFramesToTheWakeGuard "
+     "captureEndIsFixedAtTheReadAndUnknownForUntimedBacklog backlogWithoutATimestampStaysOldUntilTheReaderHasCaughtUp "
+     "captureDefersMicrophoneProbeAndAudioRecordUntilFirstRead"),
     ("rtc video_call voice_video",
      "rtc_media_dns rtc_rtp rtc_srtp video_call",
      "RealtimeVideoCall RtcMediaSession RtcJoin AndroidH264SurfaceDecoder VideoStream VideoOutputs VideoInput",
      "rtcJoinAndStunAndH264DepacketizerWork rtpRejectsMalformedExtensionAndPaddingAndStapADropsWholeUnit mediaDnsFallbackUsesAdvertisedAddressesAndFailsWithoutThem "
      "advertisedIceCanWinWhileDnsIsBlocked stalledDnsCannotExtendIceTimeout dnsAndJoinStartOnlyOnePathPerAddress tcpLossDuringIceSetupCannotReturnADeadPath "
-     "exerciseVideo verify_official_video oneBrokenSinkDoesNotStopOthers finitePcmDoesNotLoseASampleAndContinuesAfterEof videoRetainsQuietAudioAfterSentSpeech"),
+     "exerciseVideo verify_official_video oneBrokenSinkDoesNotStopOthers finitePcmDoesNotLoseASampleAndContinuesAfterEof videoRetainsQuietAudioAfterSentSpeech "
+     "videoInputAutoGainSpeechDetectionIsInvariantToInputSplitting videoPlaybackRemainsActiveWhileLastAudibleFrameIsBeingWritten aWriteCompletingDuringTheCheckKeepsPlaybackActive aWriteThatBeganBeforeABargeInDoesNotRestorePlayback"),
     ("wakeword wakeword_input wakeword_check",
      "wakeword_catch_up wakeword_check wakeword_cli wakeword_esp32_sync wakeword_input wakeword_setup",
-     "WakeWordDetector WakeWordInput PreRollFrameBuffer listenForCalls selfCheck",
+     "WakeWordDetector WakeWordInput PreRollFrameBuffer BufferedPcmFrame listenForCalls selfCheck",
      "finiteAudioPausesAtCapacityAndRetainsTheLastSecondBeforeDetection liveOverflowIsExplicitAndCannotTriggerAnotherCall "
-     "disablingListeningCancelsTheWakeCallAndStopsCapture failedCleanupAndCancellationStopListeningAndNoWakeNeverInvokes"),
+     "disablingListeningCancelsTheWakeCallAndStopsCapture failedCleanupAndCancellationStopListeningAndNoWakeNeverInvokes "
+     "feedPcmDispatchesLittleEndianSamplesAcrossSupportedRates playbackSuppressionClearsPreRollAndResumesDetectionCleanly "
+     "preRollFrameBufferPreservesPerFrameAutoGainScaleAcrossTrimAndPoll "
+     "listenForCallsPropagatesPerFrameAutoGainScaleThroughWakeWordInput"),
     ("",
      "",
-     "AvatarSync soundPlayCommand AndroidSoundPlayer",
-     "verify_link avatarSyncDetectsRevisionUrlMissingAndLegacyManifestChanges picksSmallestCoverOrLargestBelowAndOnlyUsableWebP onlyVmPathsAndNoQueryInjection"),
+     "AvatarSync soundPlayCommand AndroidSoundPlayer PlaybackEchoGuard",
+     "verify_link avatarSyncDetectsRevisionUrlMissingAndLegacyManifestChanges picksSmallestCoverOrLargestBelowAndOnlyUsableWebP "
+     "onlyVmPathsAndNoQueryInjection playbackEchoGuardHoldsThroughAcousticTailAndLocalChimes"),
 ]
 
 

@@ -1,5 +1,7 @@
 package jp.nuits.muse.protocol
 
+import kotlin.math.roundToInt
+
 class MicStats {
     var sentSamples = 0L
         internal set
@@ -7,8 +9,11 @@ class MicStats {
         internal set
     var belowThresholdFrames = 0L
         internal set
+    var gatedSamples = 0L
+        internal set
     val sentSeconds get() = sentSamples / 24000.0
     val mutedSeconds get() = mutedSamples / 24000.0
+    val gatedSeconds get() = gatedSamples / 24000.0
     val mutedFraction get() = if (sentSamples == 0L) 0.0 else mutedSamples.toDouble() / sentSamples
 }
 
@@ -18,6 +23,7 @@ internal class MicInput(
     collectStats: Boolean,
     speechTimeoutSec: Double? = null,
     private var speechAfterBytes: Long = 0,
+    private val trackIdleActivity: Boolean = true,
 ) {
     init {
         require(threshold in 0..32767) { "Mic threshold must be between 0 and 32767" }
@@ -25,9 +31,15 @@ internal class MicInput(
         speechTimeoutSec?.let { timeoutMs(it) }
     }
 
+    private companion object {
+        const val WAKE_SPEECH_RMS = 300
+    }
+
     val stats = if (collectStats) MicStats() else null
     private var lastSpeech: Long? = null
     private var quietBytes = speechTimeoutSec?.times(48000)
+    // Clearing the wake guard is final, so noise alone must never count here.
+    private val quietSpeech = SpeechActivity(loudNoiseCounts = false)
     @Volatile var noSpeech = false
         private set
 
@@ -39,18 +51,60 @@ internal class MicInput(
         }
     }
 
-    data class Frame(val pcm: ByteArray, val rms: Int, val active: Boolean, val muted: Boolean, val capturedMs: Long)
+    class Frame(
+        val pcm: ByteArray,
+        val rms: Int,
+        val active: Boolean,
+        val muted: Boolean,
+        val capturedMs: Long,
+        val unboosted24k: DoubleArray,
+        val quietSpeech: SpeechActivity.State?,
+        val quietVoice: Boolean,
+    )
 
-    fun prepare(pcm: ByteArray, eof: Boolean, now: Long): Frame {
+    fun prepare(
+        pcm: ByteArray,
+        eof: Boolean,
+        now: Long,
+        autoGainScale: Double = 1.0,
+        sampleRateHz: Int = RealtimeVoiceCall.SAMPLE_RATE,
+    ): Frame {
         val rms = RealtimeVoiceCall.pcmRms(pcm)
-        val active = rms >= maxOf(300, threshold)
+        val scale = SpeechActivity.normalizeScale(autoGainScale)
+        val wakeThreshold = (WAKE_SPEECH_RMS * scale).roundToInt()
+        val unboosted = SpeechActivity.unboosted24k(pcm, scale, sampleRateHz)
+        val needsQuiet = !eof && (quietBytes != null || scale > 1.0 && (threshold > 0 || trackIdleActivity))
+        val quiet = if (needsQuiet) quietSpeech.preview(unboosted) else null
+        // Without automatic gain, keep the official 300 RMS rule alone.
+        val quietVoice = scale > 1.0 && quiet?.speech == true
+        val active = rms >= maxOf(wakeThreshold, threshold) || quietVoice && rms >= threshold
         val muted = eof || rms < threshold && lastSpeech?.let { now - it <= 400 } != true
-        return Frame(if (muted && !eof) ByteArray(pcm.size) else pcm, rms, active, muted, now)
+        return Frame(
+            pcm = if (muted && !eof) ByteArray(pcm.size) else pcm,
+            rms = rms,
+            active = active,
+            muted = muted,
+            capturedMs = now,
+            unboosted24k = unboosted,
+            quietSpeech = quiet,
+            quietVoice = quietVoice,
+        )
+    }
+
+    fun gated(pcm: ByteArray, eof: Boolean = false) {
+        quietSpeech.reset()
+        if (!eof && stats != null) {
+            stats.gatedSamples += pcm.size / 2
+        }
     }
 
     fun sent(frame: Frame, eof: Boolean = false, position: Long = 0) {
         // A hold can discard prepared audio before the transport accepts it.
         if (frame.active) lastSpeech = frame.capturedMs
+        // The wake phrase before this boundary must not lend its last frames to the 80 ms.
+        val counted = position >= speechAfterBytes
+        val quiet = frame.quietSpeech.takeIf { !eof && !frame.muted && counted }
+        if (quiet != null) quietSpeech.commit(quiet) else quietSpeech.reset()
         if (!eof && stats != null) {
             val samples = frame.pcm.size / 2
             stats.sentSamples += samples
@@ -58,8 +112,9 @@ internal class MicInput(
             if (frame.muted) stats.mutedSamples += samples
         }
         val left = quietBytes ?: return
-        if (eof || position >= speechAfterBytes) {
-            quietBytes = if (!frame.muted && frame.rms >= 300) null else left - frame.pcm.size
+        if (eof || counted) {
+            val speechHeard = quiet != null && (frame.quietVoice || quiet.loud)
+            quietBytes = if (speechHeard) null else left - frame.pcm.size
             noSpeech = quietBytes?.let { it <= 0 } == true
         }
     }

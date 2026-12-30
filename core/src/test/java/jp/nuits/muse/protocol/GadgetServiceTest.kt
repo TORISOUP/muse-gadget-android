@@ -226,4 +226,72 @@ class GadgetServiceTest {
         assertEquals(SavedPairingState.VALID, reopened.pairingState().state)
         assertEquals(next, reopened.loadPairing())
     }
+
+    @Test fun slowTeardownAfterUnpairedNotificationPreservesUnpairedDisconnectOutcome() = runTest {
+        for (teardownDelayMs in listOf(0L, 1_250L)) {
+            val localEvents = mutableListOf<ServiceEvent>()
+            val store = store()
+            val service = GadgetService(store, device, onEvent = localEvents::add)
+            val onUnpairedField = LinkSession::class.java.getDeclaredField("onUnpaired").apply {
+                isAccessible = true
+            }
+            service.io = object : Fake(testScheduler) {
+                override suspend fun serve(link: LinkSession, stop: CompletableDeferred<Unit>): LinkOutcome {
+                    @Suppress("UNCHECKED_CAST")
+                    (onUnpairedField.get(link) as () -> Unit).invoke()
+                    if (teardownDelayMs > 0L) delay(teardownDelayMs)
+                    return LinkOutcome.UNPAIRED
+                }
+            }
+            val job = launch { service.run() }
+            advanceTimeBy(teardownDelayMs + 1_500L)
+            service.stop()
+            job.join()
+            val disconnected = localEvents.filterIsInstance<ServiceEvent.Disconnected>().single()
+            assertEquals("delay=$teardownDelayMs must emit UNPAIRED", LinkOutcome.UNPAIRED, disconnected.outcome)
+            assertTrue("delay=$teardownDelayMs must emit Unpaired event", localEvents.contains(ServiceEvent.Unpaired))
+            assertNull(store.loadPairing())
+        }
+    }
+
+    @Test fun unpairingRevokesTokensRotatedWhileConnectedButNeverAnotherOwner() = runTest {
+        val onUnpaired = LinkSession::class.java.getDeclaredField("onUnpaired").apply { isAccessible = true }
+        for (teardownDelayMs in listOf(0L, 1_250L)) for (replaced in listOf(false, true)) {
+            val label = "delay=$teardownDelayMs replaced=$replaced"
+            val localEvents = mutableListOf<ServiceEvent>()
+            val store = store()
+            val next = pairing.copy(pairingId = "next-owner")
+            var links = 0
+            val service = GadgetService(store, device, onEvent = localEvents::add)
+            service.io = object : Fake(testScheduler) {
+                override suspend fun serve(link: LinkSession, stop: CompletableDeferred<Unit>): LinkOutcome {
+                    if (++links > 1) awaitCancellation()
+                    if (replaced) store.saveNewPairing(next)
+                    else assertTrue(store.rotate(pairing) { TokenRefreshAnswer("new", "newer", 200) }.first)
+                    @Suppress("UNCHECKED_CAST")
+                    (onUnpaired.get(link) as () -> Unit).invoke()
+                    delay(teardownDelayMs)
+                    return LinkOutcome.UNPAIRED
+                }
+            }
+            val job = launch { service.run() }
+            advanceTimeBy(teardownDelayMs + 60_000L)
+            assertEquals(label, if (replaced) next else null, store.loadPairing())
+            assertEquals(label, if (replaced) 2 else 1, links)
+            assertEquals(label, !replaced, localEvents.contains(ServiceEvent.Unpaired))
+            assertEquals(label, LinkOutcome.UNPAIRED, localEvents.filterIsInstance<ServiceEvent.Disconnected>().first().outcome)
+            service.stop()
+            job.join()
+        }
+    }
+
+    @Test fun rejectingAnOwnerMatchesItsCurrentRecordOnly() = runTest {
+        val store = store()
+        assertTrue(store.rotate(pairing) { TokenRefreshAnswer("new", "newer", 200) }.first)
+        assertFalse(store.reject(pairing))
+        assertFalse(store.rejectOwner("someone-else"))
+        assertEquals("new", store.loadPairing()!!.accessToken)
+        assertTrue(store.rejectOwner(pairing.pairingId))
+        assertEquals(SavedPairingState.GONE, store.pairingState().state)
+    }
 }

@@ -57,9 +57,11 @@ class VoiceTurnsTest {
         turns.input("new")
         start("new")
         reply("late", "old")
+        turns.response("response.created", JSONObject().put("id", "shared").put("submission_message_id", "new"))
+        turns.response("response.done", JSONObject().put("id", "shared").put("submission_message_id", "old").put("status", "completed"))
         settle("new")
         assertNull(turns.completedIfDrained(true))
-        reply("fresh", "new")
+        turns.response("response.done", JSONObject().put("id", "shared").put("submission_message_id", "new").put("status", "completed"))
         assertEquals(committed.last(), turns.completedIfDrained(true))
     }
 
@@ -113,6 +115,49 @@ class VoiceTurnsTest {
         assertNull(turns.completedIfDrained(true))
     }
 
+    @Test fun retiredTurnDoesNotBlockCompletionAndOwnSettlementOrSuppressionClosesReply() {
+        val committed = listen()
+        // Retired older submission stays in active (busy == true, working == false)
+        start("oldSub", "oldItem")
+        turns.response("response.created", JSONObject().put("id", "rOld"))
+        turns.response("response.done", JSONObject().put("id", "rOld"))
+        settle(null, 0)
+        assertTrue(turns.busy)
+        assertFalse(turns.working)
+
+        // New turn with two anonymous responses completes cleanly despite retired oldSub
+        turns.input("newItem")
+        start("newSub", "newItem")
+        turns.response("response.created", JSONObject())
+        turns.response("response.created", JSONObject())
+        turns.response("response.done", JSONObject())
+        settle("newSub", 0)
+        assertNull(turns.completedIfDrained(true)) // second anonymous response still open
+        turns.response("response.done", JSONObject())
+        assertEquals(committed.single(), turns.completedIfDrained(true))
+
+        // Own-turn settlement closes openResponse when response.done for r2 is omitted (#981)
+        start("s2", "i2")
+        turns.response("response.created", JSONObject().put("id", "r2").put("submission_message_id", "s2"))
+        assertFalse(turns.isReplyDone)
+        turns.response("response.done", JSONObject().put("id", "rz"))
+        assertFalse(turns.isReplyDone)
+        settle("s2", 0)
+        assertTrue(turns.isReplyDone)
+
+        // input_suppressed retires active turn and blocks late turn_started for the suppressed item
+        start("s3", "sup1")
+        assertTrue(turns.working)
+        turns.suppress("sup1")
+        assertFalse(turns.working)
+        turns.suppress("sup2")
+        assertFalse(start("s4", "sup2"))
+        assertFalse(turns.working)
+        // Replay of the suppressed submission stays ignored; conflicting item still throws.
+        assertFalse(start("s4", "sup2"))
+        assertThrows(IllegalArgumentException::class.java) { start("s4", "other") }
+    }
+
     @Test fun aliasesSettleInOrderWithoutRemovingNewerWork() {
         assertTrue(start("a", "first"))
         assertTrue(start("b", "second"))
@@ -129,6 +174,24 @@ class VoiceTurnsTest {
         assertTrue(settle("b"))
         assertFalse(turns.busy)
         assertEquals(listOf(VoiceCallEvent.WorkingChanged(true), VoiceCallEvent.WorkingChanged(false)), events)
+    }
+
+    @Test fun settlingClosesTheReplyWhicheverOfItsNoticesCameFirst() {
+        for (announcedFirst in listOf(true, false)) {
+            val id = "s$announcedFirst"
+            val response = JSONObject().put("id", "r$announcedFirst").put("submission_message_id", id)
+            if (announcedFirst) turns.response("response.created", response)
+            start(id)
+            if (!announcedFirst) turns.response("response.created", response)
+            assertFalse(turns.isReplyDone)
+            settle(id) // response.done never arrives.
+            assertTrue("announcedFirst=$announcedFirst", turns.isReplyDone)
+        }
+        // Another submission's response stays open.
+        turns.response("response.created", JSONObject().put("id", "other").put("submission_message_id", "elsewhere"))
+        start("own")
+        settle("own")
+        assertFalse(turns.isReplyDone)
     }
 
     @Test fun approvalPausesIndicatorButUnidentifiedSettlementNeverRetiresTheActiveTurn() {

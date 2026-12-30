@@ -268,11 +268,19 @@ class H264Depacketizer {
     private var bytes = 0
     private var fu: ByteArrayOutputStream? = null
     private var expectedSeq: Int? = null
+    private var timestamp: Long? = null
     private var broken = false
     var needsKeyframe: Boolean = true
         private set
 
     fun push(packet: RtpPacket): ByteArray? {
+        if (packet.payload.isNotEmpty()) {
+            if (timestamp != null && packet.timestamp != timestamp) {
+                drop()
+                broken = false
+            }
+            timestamp = packet.timestamp
+        }
         if (expectedSeq != null && packet.seq != expectedSeq) {
             drop()
         }
@@ -284,6 +292,7 @@ class H264Depacketizer {
             }
         }
         if (!packet.marker) return null
+        timestamp = null
         if (fu != null) drop()
 
         val finishedNals = ArrayList(nals)

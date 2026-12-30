@@ -30,9 +30,16 @@ class AndroidH264SurfaceDecoder(
     private var lastSps: ByteArray? = null
     private var lastPps: ByteArray? = null
     private var ptsUs = 0L
+    private var reconfigurePending = false
+    private var pendingWidth = 0
+    private var pendingHeight = 0
     private val waitingForKeyframe = AtomicBoolean(true)
     private val firstFrameNotified = AtomicBoolean(false)
+    private val droppedUnits = java.util.concurrent.atomic.AtomicLong(0)
     val decodedFrames = AtomicInteger(0)
+
+    override val dropped: Long
+        get() = droppedUnits.get()
 
     override val needsKeyframe: Boolean
         get() = waitingForKeyframe.get() || surface == null
@@ -41,6 +48,9 @@ class AndroidH264SurfaceDecoder(
         if (surface === newSurface) return
         releaseCodecLocked()
         surface = newSurface
+        reconfigurePending = false
+        pendingWidth = 0
+        pendingHeight = 0
         waitingForKeyframe.set(true)
         firstFrameNotified.set(false)
     }
@@ -50,8 +60,12 @@ class AndroidH264SurfaceDecoder(
         lastSps = null
         lastPps = null
         ptsUs = 0L
+        reconfigurePending = false
+        pendingWidth = 0
+        pendingHeight = 0
         waitingForKeyframe.set(true)
         firstFrameNotified.set(false)
+        droppedUnits.set(0)
         decodedFrames.set(0)
     }
 
@@ -129,10 +143,17 @@ class AndroidH264SurfaceDecoder(
             }
 
             val parsedSize = size ?: RtpCodec.spsDimensions(accessUnit)
-            val targetW = parsedSize?.first ?: configuredWidth.takeIf { it > 0 } ?: 480
-            val targetH = parsedSize?.second ?: configuredHeight.takeIf { it > 0 } ?: 480
+            if (parsedSize != null) {
+                pendingWidth = parsedSize.first
+                pendingHeight = parsedSize.second
+            }
+            val targetW = parsedSize?.first ?: pendingWidth.takeIf { it > 0 } ?: configuredWidth.takeIf { it > 0 } ?: 480
+            val targetH = parsedSize?.second ?: pendingHeight.takeIf { it > 0 } ?: configuredHeight.takeIf { it > 0 } ?: 480
+            if (spsChanged && codec != null && (targetW != configuredWidth || targetH != configuredHeight)) {
+                reconfigurePending = true
+            }
 
-            if (codec == null || (spsChanged && (targetW != configuredWidth || targetH != configuredHeight))) {
+            if (codec == null || reconfigurePending) {
                 val sps = lastSps
                 val pps = lastPps
                 if (sps == null || pps == null || !hasIdr) {
@@ -143,11 +164,12 @@ class AndroidH264SurfaceDecoder(
                     waitingForKeyframe.set(true)
                     return
                 }
+                reconfigurePending = false
             }
 
-            if (waitingForKeyframe.get()) {
-                if (!hasIdr) return
-                waitingForKeyframe.set(false)
+            if (waitingForKeyframe.get() && !hasIdr) {
+                droppedUnits.incrementAndGet()
+                return
             }
 
             val dec = codec ?: return
@@ -160,10 +182,16 @@ class AndroidH264SurfaceDecoder(
                         inBuf.put(accessUnit)
                         val flags = if (hasIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                         dec.queueInputBuffer(inIdx, 0, accessUnit.size, ptsUs, flags)
+                        waitingForKeyframe.set(false)
                         ptsUs += 33_333L
                     } else {
                         dec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                        waitingForKeyframe.set(true)
+                        droppedUnits.incrementAndGet()
                     }
+                } else {
+                    waitingForKeyframe.set(true)
+                    droppedUnits.incrementAndGet()
                 }
 
                 val info = MediaCodec.BufferInfo()

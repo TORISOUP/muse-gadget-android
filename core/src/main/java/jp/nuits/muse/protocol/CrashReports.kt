@@ -10,6 +10,16 @@ import java.util.UUID
 
 /** Opt-in. Only the crash kind, count, version, uptime and exception class can go on the wire. */
 class CrashReports internal constructor(private val store: GadgetStateStore) {
+    companion object {
+        /** ERROR_REPORT.md: fault.cause is 1 to 47 characters, version 1 to 31. */
+        const val MAX_CAUSE_CHARS = 47
+        const val MAX_VERSION_CHARS = 31
+
+        /** Printable ASCII only, cut to [limit]; null when nothing is left. Like the Linux client's _printable. */
+        internal fun printable(text: String, limit: Int): String? =
+            text.map { if (it in ' '..'~') it else ' ' }.joinToString("").take(limit).takeIf { it.isNotBlank() }
+    }
+
     private val file = File(store.dir, "error_report.json")
     private val sending = Mutex()
     private var boot: String? = null
@@ -20,10 +30,12 @@ class CrashReports internal constructor(private val store: GadgetStateStore) {
         val count = state.optInt("count", 0) + 1
         val report = JSONObject().put("schema_version", 1).put("kind", "crash")
             .put("reason", reason).put("consecutive_count", count)
-            .put("version", state.optString("version", MuseApi.APP_VERSION))
+        printable(state.optString("version", MuseApi.APP_VERSION), MAX_VERSION_CHARS)?.let { report.put("version", it) }
         if (error != null) {
-            report.put("fault", JSONObject().put("cause", error.javaClass.simpleName.take(64)))
-            report.put("uptime_seconds", uptime)
+            printable(error.javaClass.simpleName, MAX_CAUSE_CHARS)?.let {
+                report.put("fault", JSONObject().put("cause", it))
+            }
+            if (uptime != null && uptime >= 0) report.put("uptime_seconds", uptime)
         }
         state.remove("run")
         state.remove("boot")

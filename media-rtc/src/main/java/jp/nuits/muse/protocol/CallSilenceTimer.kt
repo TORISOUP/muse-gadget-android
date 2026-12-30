@@ -10,8 +10,14 @@ data class CallSilenceConfig(
 }
 
 /** One timer per call. Only the watchdog publishes countdown changes. */
-class CallSilenceTimer(private val config: CallSilenceConfig, private val onCountdown: (Int) -> Unit) {
-    constructor(onCountdown: (Int) -> Unit) : this(CallSilenceConfig(), onCountdown)
+class CallSilenceTimer(
+    private val config: CallSilenceConfig,
+    private val isBusy: () -> Boolean,
+    private val onCountdown: (Int) -> Unit,
+) {
+    constructor(onCountdown: (Int) -> Unit) : this(CallSilenceConfig(), { false }, onCountdown)
+    constructor(config: CallSilenceConfig, onCountdown: (Int) -> Unit) : this(config, { false }, onCountdown)
+    constructor(isBusy: () -> Boolean, onCountdown: (Int) -> Unit) : this(CallSilenceConfig(), isBusy, onCountdown)
 
     private enum class Phase { INITIAL, NORMAL, QUESTION }
     private var phase = Phase.INITIAL
@@ -39,14 +45,15 @@ class CallSilenceTimer(private val config: CallSilenceConfig, private val onCoun
 
     @Synchronized
     fun expired(busy: Boolean, nowMs: Long = System.nanoTime() / 1_000_000): Boolean {
-        if (busy) {
+        val active = busy || isBusy()
+        if (active) {
             sinceMs = null
             if (phase == Phase.INITIAL) phase = Phase.NORMAL
         } else if (sinceMs == null) {
             sinceMs = nowMs
         }
         val remaining = timeoutMs - (nowMs - (sinceMs ?: nowMs))
-        val seconds = if (!busy && remaining in 1..5_000L) ((remaining + 999) / 1000).toInt() else 0
+        val seconds = if (!active && remaining in 1..5_000L) ((remaining + 999) / 1000).toInt() else 0
         if (seconds != displayed && remaining > 0) {
             displayed = seconds
             onCountdown(seconds)

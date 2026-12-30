@@ -21,6 +21,10 @@ internal class VideoAudioPlayback(
     private val queue = ArrayDeque<Frame>()
     private var bytes = 0
     private var audibleFrames = 0
+    private var generation = 0L
+    private var writingAudible = false
+    val speechEndMs: Long
+        @Synchronized get() = (until - RealtimeVoiceCall.SETTLE_MS).coerceAtLeast(0)
     private var until = 0L
     private var pacingDeadline = 0L
     private var priming = true
@@ -61,6 +65,8 @@ internal class VideoAudioPlayback(
 
     @Synchronized
     fun reset() {
+        generation++
+        writingAudible = false
         queue.clear()
         bytes = 0
         audibleFrames = 0
@@ -71,7 +77,7 @@ internal class VideoAudioPlayback(
     }
 
     @Synchronized
-    fun playing(now: Long) = audibleFrames > 0 || now < until
+    fun playing(now: Long) = writingAudible || audibleFrames > 0 || now < until
 
     @Synchronized
     fun speaking(inputLatencyMs: Long): Boolean {
@@ -80,40 +86,56 @@ internal class VideoAudioPlayback(
     }
 
     /** Return the delay until the next write attempt. Zero permits a burst into a bounded sink. */
-    @Synchronized
     fun pump(sink: VoicePcmSink, live: Boolean): Long {
         val now = clock()
-        val next = queue.peekFirst() ?: return 5L
         val capacity = sink.queueCapacityBytes
         val buffered = live && capacity > 0
-        if (capacity > 0) {
-            val pending = sink.queuedBytes.coerceAtLeast(0)
-            if (pending + next.pcm.size > capacity) return 5L
-            if (buffered) {
-                val target = minOf(capacity.toLong(), TARGET_MS * BYTES_PER_MS)
-                if (!priming && pending == 0 && hadPending) {
-                    rebuffers++
-                    priming = true
+        val started: Long
+        val frame = synchronized(this) {
+            started = generation
+            val next = queue.peekFirst() ?: return 5L
+            if (capacity > 0) {
+                val pending = sink.queuedBytes.coerceAtLeast(0)
+                if (pending + next.pcm.size > capacity) return 5L
+                if (buffered) {
+                    val target = minOf(capacity.toLong(), TARGET_MS * BYTES_PER_MS)
+                    if (!priming && pending == 0 && hadPending) {
+                        rebuffers++
+                        priming = true
+                    }
+                    // Bound the wait from arrival, even for a single short final packet.
+                    if (priming && pending == 0 && bytes < target && now - next.received < TARGET_MS)
+                        return minOf(5L, TARGET_MS - (now - next.received))
+                    if (pending >= target && now - next.received < TARGET_MS) return 5L
                 }
-                // Bound the wait from arrival, even for a single short final packet.
-                if (priming && pending == 0 && bytes < target && now - next.received < TARGET_MS)
-                    return minOf(5L, TARGET_MS - (now - next.received))
-                if (pending >= target && now - next.received < TARGET_MS) return 5L
             }
+            remove().also { writingAudible = it.audible }
         }
-        remove()
-        val written = sink.writePcm(next.pcm).coerceAtLeast(0)
-        val end = clock()
-        priming = false
-        hadPending = written > 0
-        val duration = next.pcm.size.toLong() / BYTES_PER_MS
-        if (next.audible) {
-            val held = if (capacity > 0) written.toLong() / BYTES_PER_MS else duration
-            until = maxOf(until, end + held + safeDeviceLatencyMs { sink.outputLatencyMs } +
-                RealtimeVoiceCall.SETTLE_MS)
+
+        // Device I/O may block. Allow barge-in and watchdog checks during a write.
+        try {
+            val written = sink.writePcm(frame.pcm).coerceAtLeast(0)
+            val end = clock()
+            val latency = if (frame.audible) safeDeviceLatencyMs { sink.outputLatencyMs } else 0L
+            synchronized(this) {
+                if (started == generation) {
+                    priming = false
+                    hadPending = written > 0
+                    val duration = frame.pcm.size.toLong() / BYTES_PER_MS
+                    if (frame.audible) {
+                        val held = if (capacity > 0) written.toLong() / BYTES_PER_MS else duration
+                        until = maxOf(until, end + held + latency + RealtimeVoiceCall.SETTLE_MS)
+                    }
+                    if (buffered) return 0L
+                    pacingDeadline = maxOf(pacingDeadline, now) + duration
+                    return (pacingDeadline - end).coerceAtLeast(0)
+                }
+            }
+            // An interrupted write may have reached the device after the initial flush.
+            sink.flushPcm()
+            return 5L
+        } finally {
+            synchronized(this) { writingAudible = false }
         }
-        if (buffered) return 0L
-        pacingDeadline = maxOf(pacingDeadline, now) + duration
-        return (pacingDeadline - end).coerceAtLeast(0)
     }
 }

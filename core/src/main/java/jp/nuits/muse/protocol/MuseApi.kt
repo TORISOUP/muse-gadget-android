@@ -176,10 +176,20 @@ object MuseApi {
         client: OkHttpClient = httpClient,
         deadlineNanos: Long? = null,
     ): Response {
-        val safeClient = if (SAFE_RETRY_AFTER_INTERCEPTOR in client.networkInterceptors) {
+        val safeClient = if (SAFE_RETRY_AFTER_INTERCEPTOR in client.networkInterceptors &&
+            !client.followRedirects && !client.followSslRedirects
+        ) {
             client
         } else {
-            client.newBuilder().addNetworkInterceptor(SAFE_RETRY_AFTER_INTERCEPTOR).build()
+            client.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .apply {
+                    if (SAFE_RETRY_AFTER_INTERCEPTOR !in client.networkInterceptors) {
+                        addNetworkInterceptor(SAFE_RETRY_AFTER_INTERCEPTOR)
+                    }
+                }
+                .build()
         }
         var req = initialRequest
         var redirects = 0

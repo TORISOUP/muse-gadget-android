@@ -16,6 +16,8 @@ internal class VoicePlayback(
     private val halfDuplex: Boolean,
     private val emit: (VoiceCallEvent) -> Unit,
     private val inputLatency: () -> Long = { 0L },
+    private val holdReplyTurn: Boolean = false,
+    private val replyDone: () -> Boolean = { true },
     private val clock: () -> Long = ::monotonicMs,
 ) {
     private val gate = ReplyGate()
@@ -37,6 +39,7 @@ internal class VoicePlayback(
     private var quietSinceAudible = 0L
     private var lastSeen = 0L
     private var lastMoved = 0L
+    private var speechEndMs = 0L
     private var playingUntil = 0L
     private var outputUntil = 0L
     private var waited = 0L
@@ -49,6 +52,7 @@ internal class VoicePlayback(
     fun hold(value: Boolean) {
         if (value != held) epoch++
         held = value
+        if (value) clearReplyTurn()
     }
 
     fun active() { activity = clock() }
@@ -56,12 +60,78 @@ internal class VoicePlayback(
     private fun outputLatencyMs(): Long = safeDeviceLatencyMs { sink.outputLatencyMs }
     private fun inputLatencyMs(): Long = safeDeviceLatencyMs(inputLatency)
 
+    private var replyTurn = false
+    private var replyHeardAt = 0L
+    private var captionUntil = 0L
+
+    private fun startReplyTurn(withCaption: Boolean = false) {
+        if (!holdReplyTurn || held) return
+        val now = clock()
+        replyTurn = true
+        replyHeardAt = now
+        if (withCaption) captionUntil = maxOf(captionUntil, now + 600L)
+    }
+
+    private fun clearReplyTurn() {
+        replyTurn = false
+        replyHeardAt = 0L
+        captionUntil = 0L
+    }
+
+    private fun updateReplyTurn() {
+        if (!holdReplyTurn || !replyTurn) return
+        val now = clock()
+        if (audibleFrames > 0 || audibleQueued > 0 || waiting.isNotEmpty()) {
+            replyHeardAt = now
+            return
+        }
+        val quietSince = maxOf(replyHeardAt, playingUntil, captionUntil)
+        if (now < quietSince) return
+        if (replyDone() || now - quietSince >= OVERALL_REPLY_SETTLE_MS) {
+            clearReplyTurn()
+        }
+    }
+
+    val callerItem get() = gate.item
     val response get() = gate.openResponse
     val audible get() = audibleFrames > 0 || audibleQueued > 0 || clock() < playingUntil
-    val gated get() = held || halfDuplex && (audibleFrames > 0 || audibleQueued > 0 || clock() < playingUntil + inputLatencyMs())
-    val speaking get() = audible || response != null
+    val gated: Boolean
+        get() {
+            updateReplyTurn()
+            return held || halfDuplex && (
+                audibleFrames > 0 || audibleQueued > 0 || clock() < playingUntil + inputLatencyMs() ||
+                    (holdReplyTurn && replyTurn)
+                )
+        }
+    val speaking: Boolean
+        get() {
+            updateReplyTurn()
+            return audible || if (holdReplyTurn) replyTurn else response != null
+        }
+
+    private var lastAudibleAt = 0L
+
+    /**
+     * Muse's reply is not over: it is [speaking], or some of its audio still waits anywhere (to be
+     * confirmed, in this queue, or in the device's buffer), quiet stretches between sentences
+     * included. The silence timer starts only once this is false. Audio left long after the last
+     * audible frame (a stream of silence) no longer counts, after [REPLY_TAIL_MS].
+     */
+    val replying get() = speaking || clock() - lastAudibleAt < REPLY_TAIL_MS &&
+        (waitingBytes > 0 || queue.isNotEmpty() || (room != null && runCatching { sink.queuedBytes }.getOrDefault(0) > 0))
+
+    /** True while within [settleMs] after audible speaker output ended, bridging sentence gaps past overall limit. */
+    fun withinReplySettle(settleMs: Long = OVERALL_REPLY_SETTLE_MS): Boolean =
+        speechEndMs > 0L && clock() < speechEndMs + settleMs
+
+    /** True once all confirmed audible output and unconfirmed reply fragments have finished playing. */
+    fun drained(): Boolean {
+        observe()
+        return !held && waiting.isEmpty() && audibleFrames == 0 && audibleQueued <= 0 && clock() >= playingUntil
+    }
 
     fun interrupt() {
+        clearReplyTurn()
         gate.interrupt()
         applyFlush()
     }
@@ -74,21 +144,29 @@ internal class VoicePlayback(
         if (wasHolding && !gate.holding) {
             if (gate.confirmed) {
                 require(queuedBytes + waitingBytes <= MAX_PLAYBACK_BYTES) { "Voice playback buffer full" }
-                for (held in waiting) when (held) {
-                    is Audio -> enqueue(held.data.toByteArray(), held.id)
-                    is Words -> emit(held.event)
+                for (heldItem in waiting) when (heldItem) {
+                    is Audio -> enqueue(heldItem.data.toByteArray(), heldItem.id)
+                    is Words -> {
+                        startReplyTurn(withCaption = true)
+                        emit(heldItem.event)
+                    }
                 }
             }
             clearWaiting()
         }
         if (event.opt("type") == "hatch.voice.input_suppressed" && lastItem != null && gate.item == null) {
+            clearReplyTurn()
             emit(VoiceCallEvent.InputSuppressed)
         }
+        updateReplyTurn()
     }
 
     fun words(event: VoiceCallEvent, text: String) {
         when (gate.wordsVerdict()) {
-            ReplyGate.VERDICT_PLAY -> emit(event)
+            ReplyGate.VERDICT_PLAY -> {
+                startReplyTurn(withCaption = true)
+                emit(event)
+            }
             ReplyGate.VERDICT_HOLD -> {
                 val size = text.encodeToByteArray().size
                 require(waiting.size < 4096 && waitingTextBytes + size <= 65536) { "Unconfirmed voice reply buffer full" }
@@ -121,6 +199,7 @@ internal class VoicePlayback(
             val slot = if (joins) last!! else Audio(id).also { waiting.add(it) }
             slot.data.write(pcm)
             waitingBytes += pcm.size
+            if (pcmRms(pcm) >= 300) lastAudibleAt = clock()
         } else enqueue(pcm, id)
     }
 
@@ -138,7 +217,9 @@ internal class VoicePlayback(
             val audible = pcmRms(part) >= 300
             queue.addLast(Frame(part, audible, id))
             if (audible) {
+                lastAudibleAt = clock()
                 audibleFrames++
+                startReplyTurn(withCaption = false)
                 if (halfDuplex) epoch++
                 active()
             }
@@ -166,7 +247,10 @@ internal class VoicePlayback(
                     it.providers.all { source -> gate.ids[source] == ReplyGate.STALE } }
                 waitingBytes = 0
                 waitingTextBytes = waiting.sumOf { (it as Words).size }
-            } else clearWaiting()
+            } else {
+                clearReplyTurn()
+                clearWaiting()
+            }
         }
     }
 
@@ -174,18 +258,21 @@ internal class VoicePlayback(
     private fun duration(bytes: Int) = bytes.toLong() * FRAME_MS / FRAME_BYTES
 
     fun observe() {
-        if (audibleQueued <= 0) return
-        val now = clock()
-        val audible = sink.queuedBytes - quietSinceAudible
-        if (audible > 0) {
-            if (audible < audibleQueued) lastMoved = now
-            audibleQueued = audible.toInt()
-            lastSeen = now
-        } else {
-            val finished = maxOf(now, lastSeen + duration(audibleQueued)) + outputLatencyMs()
-            playingUntil = maxOf(playingUntil, finished + SETTLE_MS)
-            audibleQueued = 0
+        if (audibleQueued > 0) {
+            val now = clock()
+            val audible = sink.queuedBytes - quietSinceAudible
+            if (audible > 0) {
+                if (audible < audibleQueued) lastMoved = now
+                audibleQueued = audible.toInt()
+                lastSeen = now
+            } else {
+                val finished = maxOf(now, lastSeen + duration(audibleQueued)) + outputLatencyMs()
+                speechEndMs = maxOf(speechEndMs, finished)
+                playingUntil = maxOf(playingUntil, finished + SETTLE_MS)
+                audibleQueued = 0
+            }
         }
+        updateReplyTurn()
     }
 
     fun lastActivity(): Long {
@@ -216,6 +303,7 @@ internal class VoicePlayback(
             audibleQueued > 0 -> lastMoved + latency + SETTLE_MS
             else -> minOf(playingUntil, clock() + latency + SETTLE_MS)
         }
+        clearReplyTurn()
         clearWaiting()
         queue.clear()
         queuedBytes = 0
@@ -223,14 +311,18 @@ internal class VoicePlayback(
         audibleQueued = 0
         quietSinceAudible = 0
         receivedAudio = false
+        speechEndMs = 0L
         playingUntil = flushedPlayingUntil
         outputUntil = 0
         waited = 0
         val discarded = runCatching { sink.flushPcm() }
         if (failure == null) failure = discarded.exceptionOrNull()
-        trimOutput(discarded.getOrDefault(0))
-        val ids = (remaining.map { it.second } + queued).distinct()
-        remaining.clear()
+        val ids = if (discarded.isSuccess) {
+            trimOutput(discarded.getOrThrow())
+            (remaining.map { it.second } + queued).distinct().also { remaining.clear() }
+        } else {
+            queued.distinct()
+        }
         if (ids.isNotEmpty()) {
             val notify = runCatching { emit(VoiceCallEvent.PlaybackFlushed(ids)) }
             if (failure == null) failure = notify.exceptionOrNull()
@@ -261,7 +353,9 @@ internal class VoicePlayback(
         outputUntil = now + duration(pending)
         if (next.audible) {
             audibleFrames--
-            playingUntil = outputUntil + outputLatencyMs() + SETTLE_MS
+            val finished = outputUntil + outputLatencyMs()
+            speechEndMs = maxOf(speechEndMs, finished)
+            playingUntil = finished + SETTLE_MS
             activity = now
             quietSinceAudible = 0
             lastSeen = now
@@ -270,15 +364,6 @@ internal class VoicePlayback(
         } else quietSinceAudible += next.pcm.size
         return if (capacity == null) duration(next.pcm.size) else 0L
     }
-
-    fun drained(): Boolean {
-        observe()
-        return !held && waiting.isEmpty() && queue.isEmpty() &&
-            (room == null || sink.queuedBytes <= 0) &&
-            clock() >= maxOf(playingUntil, outputUntil + outputLatencyMs())
-    }
-
-    val callerItem get() = gate.item
 
     suspend fun drain() {
         val latency = synchronized(this) { outputLatencyMs() }
@@ -300,3 +385,6 @@ internal class VoicePlayback(
         }
     }
 }
+
+/** How long after Muse's last audible frame leftover reply audio still counts as its reply. */
+internal const val REPLY_TAIL_MS = 10_000L

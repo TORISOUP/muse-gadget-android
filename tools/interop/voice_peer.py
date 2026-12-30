@@ -154,9 +154,12 @@ def verify_voice(kt):
     assert actual["idle"]["reason"] == "idle_timeout"
     assert actual["no-speech"]["reason"] == "no_speech"
     assert actual["threshold"]["muted"] == actual["threshold"]["sent"] == 4 * 960
+    assert actual["threshold"]["gated"] == 0
     assert all(not any(frame) for frame in inputs["threshold"])
     assert [frame[0] for frame in inputs["held"] if any(frame)] == [4], actual["held"]
+    assert actual["held"]["gated"] == 3 * 960 and actual["held"]["sent"] == 960, actual["held"]
     assert [frame[0] for frame in inputs["finite"] if any(frame)] == [1, 2, 3, 4], actual["finite"]
+    assert actual["finite"]["gated"] == 0 and actual["finite"]["sent"] == 4 * 960, actual["finite"]
     assert actual["replies"]["events"] == [
         "Ready", "ResponseStarted(responseId=r1)", "WorkingChanged(working=true)",
         "TranscriptDelta(responseId=r1, text=hello)", "audio:r1:0", "ResponseDone(responseId=r1, status=completed)",

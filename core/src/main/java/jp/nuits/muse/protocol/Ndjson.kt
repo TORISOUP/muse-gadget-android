@@ -27,9 +27,9 @@ internal class NdjsonReader(private val maxLineBytes: Int) {
         for (i in chunk.indices) {
             if (chunk[i] != '\n'.code.toByte()) continue
             append(chunk, start, i + 1 - start)
-            val line = pending.toByteArray().decodeToString(throwOnInvalidSequence = true)
+            val raw = pending.toByteArray().decodeToString(throwOnInvalidSequence = true)
             pending.reset()
-            if (!line.all { it in " \t\r\n" } && !receive(strictObject(line))) return false
+            if (!raw.all { it in " \t\r\n" } && !receive(strictObject(raw.removePrefix("\uFEFF")))) return false
             start = i + 1
         }
         append(chunk, start, chunk.size - start)

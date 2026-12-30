@@ -245,7 +245,7 @@ def build(abi: str, target: str) -> None:
         add_job(cc, WW_DIR / "ww_detector.c", [f"-I{WW_DIR}", f"-I{WW_DIR / 'include'}"])
         add_job(cxx, JNI_SRC.with_name("android_runner.cpp"), [f"-I{WW_DIR}", f"-I{WW_DIR / 'include'}", *inc_et, *et_defs], is_cxx=True)
         add_job(cc, LINUX_WW_DIR / "ww_resample.c", ["-ffp-contract=off"])
-        add_job(cc, JNI_SRC, [f"-I{WW_DIR}", f"-I{WW_DIR / 'include'}"])
+        add_job(cc, JNI_SRC, [f"-I{WW_DIR}", f"-I{WW_DIR / 'include'}", f"-I{JNI_SRC.parent}", "-ffp-contract=off"])
 
         pte = WW_DIR / "models" / "hey_muse.pte"
         model = json.loads(pte.with_suffix(".json").read_text(encoding="utf-8"))

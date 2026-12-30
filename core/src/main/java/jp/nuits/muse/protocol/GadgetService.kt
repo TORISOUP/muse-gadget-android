@@ -57,7 +57,8 @@ class GadgetService(
     private var lastRefresh: Long? = null
     private var warned = false
     private var wake: Job? = null
-    @Volatile private var rejected: SavedPairing? = null
+    // The owner, not the record: a token rotated while connected belongs to the same pairing.
+    @Volatile private var rejected: String? = null
     @Volatile private var rejectedHold = false
     @Volatile private var current: LinkSession? = null
     val session: LinkSession? get() = current?.takeIf { !stopped.isCompleted && it.isRegistered }
@@ -126,11 +127,11 @@ class GadgetService(
                 val pairingStatus = store.pairingState()
                 if (pairingStatus.state == SavedPairingState.REJECTED) {
                     val bad = pairingStatus.pairing
-                    if (bad != null && bad != rejected) {
-                        rejected = bad
+                    if (bad != null && bad.pairingId != rejected) {
+                        rejected = bad.pairingId
                         rejectedHold = false
                     }
-                    if (bad != null) runCatching { store.reject(bad, hold = rejectedHold) }
+                    if (bad != null) runCatching { store.rejectOwner(bad.pairingId, hold = rejectedHold) }
                     onEvent(ServiceEvent.Unpaired)
                     waitForRetry(30_000, null)
                     continue
@@ -148,8 +149,8 @@ class GadgetService(
                     continue
                 }
                 if (rejected != null) {
-                    if (pairing == rejected) {
-                        runCatching { store.reject(pairing, hold = rejectedHold) }
+                    if (pairing.pairingId == rejected) {
+                        runCatching { store.rejectOwner(pairing.pairingId, hold = rejectedHold) }
                         onEvent(ServiceEvent.Unpaired)
                         waitForRetry(30_000, null)
                         continue
@@ -202,10 +203,10 @@ class GadgetService(
                 if (healthy) backoff.reset()
                 when (outcome) {
                     LinkOutcome.UNPAIRED -> {
-                        if (rejected != fresh) {
-                            rejected = fresh
+                        if (rejected != owner) {
+                            rejected = owner
                             rejectedHold = false
-                            runCatching { store.reject(fresh, hold = false) }
+                            runCatching { store.rejectOwner(owner, hold = false) }
                         }
                         continue
                     }
@@ -224,6 +225,7 @@ class GadgetService(
 
     private suspend fun connect(pairing: SavedPairing, vm: MuseVmEntry, vmId: String) = coroutineScope {
         val registered = AtomicReference<Long?>()
+        val unpaired = AtomicBoolean(false)
         val stop = CompletableDeferred<Unit>()
         val link = LinkSession(
             ServerHosts.noiseHost(pairing.noiseHost), vmId, vm.vmAuthToken, device.copy(nodeId = pairing.nodeId),
@@ -237,9 +239,10 @@ class GadgetService(
                 onEvent(ServiceEvent.Registered(vmId, name))
             },
             onUnpaired = {
-                rejected = pairing
+                unpaired.set(true)
+                rejected = pairing.pairingId
                 rejectedHold = false
-                runCatching { store.reject(pairing, hold = false) }
+                runCatching { store.rejectOwner(pairing.pairingId, hold = false) }
             },
         )
         current = link
@@ -253,7 +256,7 @@ class GadgetService(
         }
         val outcome = try {
             var result: LinkOutcome? = null
-            while (result == null && link.isOwned()) {
+            while (result == null && !unpaired.get() && link.isOwned()) {
                 result = withTimeoutOrNull(1000) {
                     select {
                         connection.onAwait { it }
@@ -261,7 +264,11 @@ class GadgetService(
                     }
                 }
             }
-            result ?: LinkOutcome.STOPPED
+            when {
+                unpaired.get() -> LinkOutcome.UNPAIRED
+                result != null -> result
+                else -> LinkOutcome.STOPPED
+            }
         } finally {
             current = null
             stop.complete(Unit)

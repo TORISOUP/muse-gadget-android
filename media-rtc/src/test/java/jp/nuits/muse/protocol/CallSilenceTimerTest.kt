@@ -66,4 +66,20 @@ class CallSilenceTimerTest {
         assertFalse(timer.expired(true, 18_000))
         assertEquals(listOf(1, 0, 5, 0), shown)
     }
+
+    @Test fun externalBusyPredicatePausesCountdownAndResetsWindow() {
+        var playingSound = false
+        val ticks = mutableListOf<Int>()
+        val soundAware = CallSilenceTimer(isBusy = { playingSound }) { ticks.add(it) }
+        soundAware.expired(false, 0)
+        soundAware.expired(false, 6_000) // 1s left in initial 7s window
+        playingSound = true
+        assertFalse(soundAware.expired(false, 6_500)) // pauses, resets countdown to 0, promotes INITIAL -> NORMAL (15s)
+        assertFalse(soundAware.expired(false, 31_500)) // 25s sound effect continues past 15s without expiring
+        playingSound = false
+        assertFalse(soundAware.expired(false, 32_000)) // 15s normal window starts at 32_000
+        assertFalse(soundAware.expired(false, 46_999))
+        assertTrue(soundAware.expired(false, 47_000))
+        assertEquals(listOf(1, 0, 1), ticks)
+    }
 }

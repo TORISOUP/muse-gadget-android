@@ -64,6 +64,8 @@ class LinkSession(
     companion object {
         private const val MAX_INLINE_REQUEST_BYTES = 64 * 1024
         private const val REQUEST_CHUNK_BYTES = 16 * 1024
+        /** The Linux client's WebSocket max_size; a Noise frame is never this large. */
+        internal const val MAX_WS_MESSAGE_BYTES = 128 * 1024
     }
 
     val isRegistered get() = registered.isCompleted && !registered.isCancelled && isReadyAndOpen
@@ -175,42 +177,7 @@ class LinkSession(
                             .header("Authorization", "Bearer $vmAuthToken")
                             .header("User-Agent", MuseApi.userAgent())
                             .build()
-                        val candidate = wsClient.newWebSocket(req, object : WebSocketListener() {
-                            override fun onOpen(webSocket: WebSocket, response: Response) {
-                                ws = webSocket
-                                attempt.complete(101 to null)
-                            }
-
-                            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                                if (ws === webSocket && wsEvents.trySend(bytes.toByteArray()).isFailure) {
-                                    wsEvents.close(IOException("Noise receive queue full"))
-                                    webSocket.cancel()
-                                }
-                            }
-
-                            override fun onMessage(webSocket: WebSocket, text: String) {
-                                if (ws === webSocket) wsEvents.close(IOException("Unexpected text WebSocket frame"))
-                            }
-
-                            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                                webSocket.close(code, null)
-                                if (ws === webSocket) wsEvents.close()
-                            }
-
-                            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                                if (ws === webSocket) wsEvents.close()
-                            }
-
-                            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                                val code = response?.code
-                                val location = response?.header("Location")
-                                if (!attempt.isCompleted) {
-                                    if (code != null) attempt.complete(code to location)
-                                    else attempt.completeExceptionally(t)
-                                }
-                                if (ws === webSocket) wsEvents.close(t)
-                            }
-                        })
+                        val candidate = wsClient.newWebSocket(req, SocketListener(attempt))
                         val (code, location) = try {
                             attempt.await()
                         } catch (e: Throwable) {
@@ -249,6 +216,10 @@ class LinkSession(
             if (httpCode in intArrayOf(502, 503, 504)) return LinkOutcome.UNREACHABLE
             if (httpCode != 101) return LinkOutcome.CLOSED
             val activeSocket = socket ?: return LinkOutcome.CLOSED
+            if (!isOwned()) {
+                activeSocket.cancel()
+                return LinkOutcome.CLOSED
+            }
 
             // Noise XX 3-message handshake
             val initiator = NoiseXX.Initiator()
@@ -341,10 +312,65 @@ class LinkSession(
         }
     }
 
+    /** Receives the WebSocket's frames for one connection attempt; only the accepted socket feeds the session. */
+    internal inner class SocketListener(
+        private val attempt: CompletableDeferred<Pair<Int, String?>>,
+    ) : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            ws = webSocket
+            attempt.complete(101 to null)
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (ws !== webSocket) return
+            if (bytes.size > MAX_WS_MESSAGE_BYTES) {
+                wsEvents.close(IOException("Noise message too large"))
+                webSocket.close(1009, null)
+                return
+            }
+            if (wsEvents.trySend(bytes.toByteArray()).isFailure) {
+                wsEvents.close(IOException("Noise receive queue full"))
+                webSocket.cancel()
+            }
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            if (ws !== webSocket) return
+            if (text.length > MAX_WS_MESSAGE_BYTES || text.encodeToByteArray().size > MAX_WS_MESSAGE_BYTES) {
+                wsEvents.close(IOException("Noise message too large"))
+                webSocket.close(1009, null)
+                return
+            }
+            // Like the Linux client: fatal during the handshake, ignored after it.
+            if (!transportActive) {
+                wsEvents.close(IOException("Noise handshake got a text frame"))
+            }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
+            if (ws === webSocket) wsEvents.close()
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (ws === webSocket) wsEvents.close()
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            val code = response?.code
+            val location = response?.header("Location")
+            if (!attempt.isCompleted) {
+                if (code != null) attempt.complete(code to location)
+                else attempt.completeExceptionally(t)
+            }
+            if (ws === webSocket) wsEvents.close(t)
+        }
+    }
+
     private class RegistrationRejected : Exception()
     private class UnpairedSignal : Exception()
 
-    private suspend fun openControlStream() {
+    internal suspend fun openControlStream() {
         sendEncrypted {
             val enc = transport.startStreamRequest("POST", "/api/gadget/control", NoiseServiceType.GADGET)
             controlStreamId = enc.streamId
@@ -372,6 +398,7 @@ class LinkSession(
             if (registerDevice && sid == controlStreamId) {
                 when (valObj) {
                     is ServiceFrameValue.Response -> {
+                        if (valObj.status == 403) throw RegistrationRejected()
                         if (valObj.status !in 200..299) throw IOException("Control stream HTTP ${valObj.status}")
                         if (valObj.body.isNotEmpty()) handleControlBytes(valObj.body)
                         if (valObj.endBody) throw IOException("Control stream closed by VM")
@@ -396,7 +423,7 @@ class LinkSession(
         }
     }
 
-    private suspend fun handleControlBytes(bytes: ByteArray) {
+    internal suspend fun handleControlBytes(bytes: ByteArray) {
         val messages = controlDecoder.feed(bytes)
         for (msg in messages) {
             val method = msg.optString("method", "")
@@ -420,7 +447,8 @@ class LinkSession(
             } else if (event == "link.unpaired" || event == "node.unpaired" || method == "link.unpaired") {
                 runCatching { onUnpaired() }
                 throw UnpairedSignal()
-            } else if (registered.isCompleted && method == "link.invoke") {
+            } else if (method == "link.invoke") {
+                // Like the Linux client, run an invoke even if it overtakes the register reply.
                 val id = msg.opt("id") as? String ?: ""
                 val name = msg.opt("command") as? String ?: ""
                 val params = msg.opt("params") ?: JSONObject()

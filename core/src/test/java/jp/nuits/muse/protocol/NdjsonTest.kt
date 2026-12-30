@@ -35,4 +35,30 @@ class NdjsonTest {
             }
         }
     }
+
+    @Test fun acceptsFragmentedUtf8BomAndRejectsUtf16AndSurrogates() = runBlocking {
+        val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        val stream = bom + "{\"msg\":\"日本語\"}\n".encodeToByteArray() + bom + "{\"msg\":\"次\"}\n".encodeToByteArray()
+        val reader = NdjsonReader(128)
+        val got = mutableListOf<String>()
+        for (b in stream) {
+            reader.feed(byteArrayOf(b)) { got.add(it.getString("msg")) }
+        }
+        reader.finish()
+        assertEquals(listOf("日本語", "次"), got)
+
+        val utf16be = "{\"a\":1}\n".toByteArray(Charsets.UTF_16BE)
+        val loneSurrogate = "{\"a\":\"".encodeToByteArray() +
+            byteArrayOf(0xED.toByte(), 0xA0.toByte(), 0x80.toByte()) + "\"}\n".encodeToByteArray()
+        val bareBomLine = bom + "\n".encodeToByteArray()
+        for (bad in listOf(utf16be, loneSurrogate, bareBomLine)) {
+            assertThrows(Exception::class.java) {
+                runBlocking {
+                    val r = NdjsonReader(128)
+                    r.feed(bad) { true }
+                    r.finish()
+                }
+            }
+        }
+    }
 }

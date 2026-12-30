@@ -15,7 +15,7 @@
 
 `commands.py` と `executor.py` は定義・型・制限値の変更を見るために追跡する。
 シェル実行、`file.read`、`file.write` は提供しない。`sound.play` は許可したセッションの VM 内の MP3 を取得し、メモリ上で扱う。
-`device.health` は SDK に組み込む。`device.guide` はガイド指定時だけ登録し、Markdown と任意の構造化 capabilities を返す。
+`device.health` と `device.skills` は SDK に組み込む。`device.guide` はガイド指定時だけ登録し、Markdown と任意の構造化 capabilities を返す。
 端末固有の処理と実行時権限の取得はアプリに置く。
 
 ## Linux の操作と Android の対応
@@ -81,7 +81,7 @@ uv run --frozen --project tools/interop python tools/interop/contracts.py $env:M
 - `avatar_peer.py` で Range 応答の欠落・不一致、サイズ超過、転送途中の変更が既存ファイルと更新番号を上書きしないことを確認する。
 - `video_peer.py` で TCP と UDP の接続、接続中の中止、切断要求、キャンセル、相手の BYE、無音による終了を検証する。各通話についてメディアの解放と終了要求の回数を確認する。
 
-`media-rtc/src/test/resources/vectors/` の2ファイルは公式ベクターが変わったときに同名ファイルを更新する。
+`core/src/test/resources/vectors/distrusted_roots.pem` と `media-rtc/src/test/resources/vectors/` の2ファイルは公式ベクターが変わったときに同名ファイルを更新する。
 それ以外のベクターは実行時に上流から直接読む。挙動が食い違う場合は対象コミットの公式ベクターと Python 実装で再現させる。
 
 ## ネイティブ再生成

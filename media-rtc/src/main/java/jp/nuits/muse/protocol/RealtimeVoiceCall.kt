@@ -220,6 +220,7 @@ class RealtimeVoiceCall(
     micThreshold: Int = 0,
     idleTimeoutSec: Double = 45.0,
     overallTimeoutSec: Double = 300.0,
+    overallGraceSec: Double = 0.0,
     readyTimeoutSec: Double = 35.0,
     cleanupTimeoutSec: Double = 10.0,
     speechTimeoutSec: Double? = null,
@@ -227,6 +228,7 @@ class RealtimeVoiceCall(
     collectMicStats: Boolean = false,
     private val device: String? = null,
     private val timezone: String? = null,
+    private val holdMicDuringReplyTurn: Boolean = false,
     onRemoteCleanupFailed: ((callId: String, bodyBytes: ByteArray) -> Unit)? = null,
     private val onEvent: (VoiceCallEvent) -> Unit = {},
 ) : RealtimeCall {
@@ -288,8 +290,9 @@ class RealtimeVoiceCall(
     private val admission = CallAdmission(session, threadId, cleanupTimeoutSec, onRemoteCleanupFailed)
     private val idleMs = timeoutMs(idleTimeoutSec)
     private val overallMs = timeoutMs(overallTimeoutSec)
+    private val graceMs = graceTimeoutMs(overallGraceSec)
     private val readyMs = timeoutMs(readyTimeoutSec)
-    private val mic = MicInput(micThreshold, collectMicStats, speechTimeoutSec, speechAfterBytes)
+    private val mic = MicInput(micThreshold, collectMicStats, speechTimeoutSec, speechAfterBytes, trackIdleActivity = silenceTimer == null)
     private val turns = VoiceTurns(onEvent)
     private val inputStopped = VoiceInputStop()
     val isInputStopped get() = inputStopped.stopped
@@ -307,6 +310,10 @@ class RealtimeVoiceCall(
     private val stop = CompletableDeferred<String>()
     private lateinit var playback: VoicePlayback
     @Volatile private var ended = false
+    @Volatile private var startedAtMs = 0L
+
+    private fun pastOverallLimit(now: Long = monotonicMs()): Boolean =
+        graceMs > 0L && startedAtMs != 0L && now - startedAtMs >= overallMs
 
     val callId get() = admission.id
     override val admissionSent get() = admission.sent
@@ -359,8 +366,16 @@ class RealtimeVoiceCall(
             if (joined == null) throw SocketTimeoutException("Voice worker shutdown timed out")
         }) {
             val started = monotonicMs()
+            startedAtMs = started
             source.wakePreRollBytes?.let(mic::armWake)
-            playback = VoicePlayback(sink, halfDuplex, onEvent, inputLatency = { source.inputLatencyMs })
+            playback = VoicePlayback(
+                sink,
+                halfDuplex,
+                onEvent,
+                inputLatency = { source.inputLatencyMs },
+                holdReplyTurn = holdMicDuringReplyTurn,
+                replyDone = { turns.isReplyDone },
+            )
             if (stop.isCompleted) return@runOnce stop.await()
             // A suspended capture finalizer cannot delay explicit end-call past the join bound.
             val owner = SupervisorJob()
@@ -420,8 +435,10 @@ class RealtimeVoiceCall(
 
     private fun handle(event: JSONObject): Boolean {
         val kind = event.opt("type") as? String ?: throw IOException("Voice event has no type")
-        if (isInputStopped && (kind == "input_audio_buffer.speech_started" ||
-                kind == "hatch.voice.input_suppressed")) return true
+        if (kind == "hatch.voice.input_suppressed") {
+            turns.suppress(ReplyGate.identifier(event.opt("item_id")))
+        }
+        if (isInputStopped && kind == "input_audio_buffer.speech_started") return true
         when (kind) {
             "error" -> {
                 val error = requireNotNull(event.optJSONObject("error")) { "Invalid voice error event" }
@@ -484,49 +501,88 @@ class RealtimeVoiceCall(
     private suspend fun input(source: VoicePcmSource, realtime: Boolean): Nothing {
         ready.await()
         val live = realtime && source.backlogBytes() == null
-        val activity = SpeechActivity()
+        val activity = if (silenceTimer != null) SpeechActivity() else null
         var next = monotonicMs()
         var position = 0L
         var eof = false
         while (true) {
             currentCoroutineContext().ensureActive()
             if (ended || isInputStopped) awaitCancellation()
+            if (pastOverallLimit() && (!realtime || eof)) awaitCancellation()
             val raw = if (eof) null else inputStopped.read(source)
             if (isInputStopped) awaitCancellation()
             eof = raw == null
+            if (pastOverallLimit()) {
+                if (realtime && !eof) {
+                    activity?.reset()
+                    onEvent(VoiceCallEvent.AudioLevel(0, synchronized(playback) { playback.speaking }))
+                    yield()
+                    continue
+                }
+                awaitCancellation()
+            }
             val bytes = raw ?: ByteArray(FRAME_BYTES)
             require(bytes.size in 2..FRAME_BYTES && bytes.size % 2 == 0) { "Expected 1-960 PCM16LE samples" }
             val start = position
             if (!eof) position += bytes.size
             if (realtime && !eof && synchronized(playback) { playback.gated }) {
-                activity.reset()
+                mic.gated(bytes, eof)
+                activity?.reset()
                 onEvent(VoiceCallEvent.AudioLevel(0, speaking = true))
                 yield()
                 continue
             }
-            while (ended || synchronized(playback) { playback.gated }) delay(FRAME_MS)
+            while (!ended && synchronized(playback) { playback.gated }) delay(FRAME_MS)
+            if (ended) awaitCancellation()
             val epoch = synchronized(playback) { playback.epoch }
-            val frame = mic.prepare(bytes, eof, monotonicMs())
+            val gainScale = if (eof) 1.0 else source.autoGainScale
+            val frame = mic.prepare(bytes, eof, monotonicMs(), gainScale, RealtimeVoiceCall.SAMPLE_RATE)
             synchronized(playback) {
                 if (frame.active) playback.active()
                 onEvent(VoiceCallEvent.AudioLevel(frame.rms, playback.speaking))
             }
-            if (activity.update(frame.rms, bytes.size / 2)) silenceTimer?.speech()
+            if (activity?.update(frame.unboosted24k) == true) {
+                silenceTimer?.speech()
+            }
             if (eof || !live) delay(next - monotonicMs())
             yield()
-            if (ended || synchronized(playback) { epoch != playback.epoch || playback.gated }) continue
+            if (ended) awaitCancellation()
+            if (synchronized(playback) { epoch != playback.epoch }) {
+                mic.gated(bytes, eof)
+                continue
+            }
+            if (synchronized(playback) { playback.gated }) {
+                if (realtime && !eof) {
+                    mic.gated(bytes, eof)
+                    continue
+                }
+                while (!ended && synchronized(playback) { epoch == playback.epoch && playback.gated }) {
+                    delay(FRAME_MS)
+                }
+                if (ended) awaitCancellation()
+                if (synchronized(playback) { epoch != playback.epoch }) {
+                    mic.gated(bytes, eof)
+                    continue
+                }
+            }
             var started = 0L
+            var gatedByPlayback = false
             try {
                 send(JSONObject()
                     .put("type", "input_audio_buffer.append")
                     .put("audio", Base64.getEncoder().encodeToString(frame.pcm))
                     .put("send_timestamp_ms", System.currentTimeMillis())) {
                     synchronized(playback) {
-                        if (isInputStopped || ended || epoch != playback.epoch || playback.gated) throw Gated()
+                        if (isInputStopped || ended || pastOverallLimit()) throw Gated()
+                        if (epoch != playback.epoch || playback.gated) {
+                            gatedByPlayback = true
+                            throw Gated()
+                        }
                         started = monotonicMs()
                     }
                 }
             } catch (_: Gated) {
+                if (gatedByPlayback) mic.gated(bytes, eof)
                 continue
             }
             mic.sent(frame, eof, start)
@@ -566,19 +622,28 @@ class RealtimeVoiceCall(
         while (true) {
             val now = monotonicMs()
             val elapsed = now - started
-            if (elapsed >= overallMs) return "overall_timeout"
-            if (!ready.isCompleted && elapsed >= readyMs) throw SocketTimeoutException("Voice readiness timed out")
             synchronized(playback) {
                 playback.observe()
+                // Muse's reply counts until all of its audio has played, so silence is counted only after it.
+                val busy = isVoiceReplyBusy(turns, playback)
+                val overallBusy = busy || playback.withinReplySettle()
+                if (overallDue(elapsed, overallMs, overallBusy, graceMs)) return "overall_timeout"
+            }
+            if (!ready.isCompleted && elapsed >= readyMs) throw SocketTimeoutException("Voice readiness timed out")
+            synchronized(playback) {
                 if (ready.isCompleted && !isInputStopped) {
-                    val expired = silenceTimer?.expired(turns.busy || turns.working || playback.held || playback.speaking, now)
+                    val busy = isVoiceReplyBusy(turns, playback)
+                    val expired = silenceTimer?.expired(busy, now)
                         ?: (!turns.busy && now - playback.lastActivity() >= idleMs)
                     if (expired) return "idle_timeout"
                 }
             }
             notifyCompletion()
             if (!isInputStopped && mic.noSpeech) return "no_speech"
-            delay(minOf(100L, idleMs, overallMs - elapsed, if (ready.isCompleted) Long.MAX_VALUE else readyMs - elapsed))
+            val nextOverallRemaining = if (elapsed < overallMs) overallMs - elapsed
+                else if (graceMs > 0L) (overallMs + graceMs - elapsed).coerceAtLeast(100L)
+                else 100L
+            delay(minOf(100L, idleMs, nextOverallRemaining, if (ready.isCompleted) Long.MAX_VALUE else readyMs - elapsed))
         }
     }
 }

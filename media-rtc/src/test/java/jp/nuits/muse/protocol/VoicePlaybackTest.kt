@@ -30,18 +30,6 @@ class VoicePlaybackTest {
         .put("response", JSONObject().put("id", id)))
     private fun words(id: String, text: String) = playback.words(VoiceCallEvent.TranscriptDelta(id, text), text)
 
-    @Test fun drainRequiresDeviceAndAudibleTailToFinish() {
-        playback.audio(provider("p"), sound, true, null)
-        assertFalse(playback.drained())
-        playback.play()
-        now += 1000
-        assertFalse(playback.drained())
-        sink.queuedBytes = 0
-        assertFalse(playback.drained())
-        now += 1000
-        assertTrue(playback.drained())
-    }
-
     @Test fun onlyCurrentProviderWordsAndAudioSurviveReplacement() {
         hear()
         create("a")
@@ -82,6 +70,33 @@ class VoicePlaybackTest {
         val chunks = events.filterIsInstance<VoiceCallEvent.AudioChunk>()
         assertEquals(960L, chunks.last().offset)
         assertNull(chunks.last().responseId)
+    }
+
+    @Test fun replyLastsUntilAllItsAudioHasPlayed() {
+        playback.audio(provider("p"), sound, true, null)
+        playback.audio(provider("p"), quiet, true, null)
+        playback.play()
+        playback.play()
+        sink.queuedBytes = quiet.size
+        now += 40
+        playback.observe()
+        now += 201
+        assertFalse(playback.speaking)
+        assertTrue(playback.replying)
+        sink.queuedBytes = 0
+        assertFalse(playback.replying)
+    }
+
+    @Test fun silenceLeftLongAfterTheReplyDoesNotCount() {
+        playback.audio(provider("p"), sound, true, null)
+        playback.play()
+        sink.queuedBytes = 0
+        playback.observe()
+        now += 1000
+        playback.audio(provider("p"), quiet, true, null)
+        assertTrue(playback.replying)
+        now += REPLY_TAIL_MS
+        assertFalse(playback.replying)
     }
 
     @Test fun aFullOutputGetsOneBoundedWaitAndThenARealWrite() {
@@ -163,6 +178,12 @@ class VoicePlaybackTest {
         assertEquals(960L, input.stats.mutedSamples)
         assertEquals(1L, input.stats.belowThresholdFrames)
         assertEquals(0.5, input.stats.mutedFraction, 0.0)
+        assertEquals(0L, input.stats.gatedSamples)
+        input.gated(sound.copyOf(480), eof = false)
+        input.gated(quiet, eof = true)
+        assertEquals(1920L, input.stats.sentSamples)
+        assertEquals(240L, input.stats.gatedSamples)
+        assertEquals(0.01, input.stats.gatedSeconds, 0.0)
     }
 
     @Test fun deviceOutputAndInputLatencyExtendHalfDuplexGateFlushAndDrain() = kotlinx.coroutines.runBlocking {
@@ -207,5 +228,89 @@ class VoicePlaybackTest {
         assertEquals(2_000L, safeDeviceLatencyMs { latSink.outputLatencyMs })
         assertEquals(0L, safeDeviceLatencyMs { inLat })
         assertEquals(0L, safeDeviceLatencyMs { error("boom") })
+    }
+
+    @Test fun drainRequiresDeviceAndAudibleTailWhileIgnoringTrailingSilentKeepalives() {
+        var lat = 200L
+        val latSink = object : VoicePcmSink {
+            override val queueCapacityBytes = 3840
+            override var queuedBytes = 0
+            override val outputLatencyMs get() = lat
+            var failFlush = false
+            override fun writePcm(pcm: ByteArray): Int {
+                queuedBytes += pcm.size
+                return queuedBytes
+            }
+            override fun flushPcm(): Int {
+                if (failFlush) throw java.io.IOException("flush failed")
+                return queuedBytes.also { queuedBytes = 0 }
+            }
+        }
+        val flushedEvents = mutableListOf<VoiceCallEvent.PlaybackFlushed>()
+        val pb = VoicePlayback(latSink, true, { if (it is VoiceCallEvent.PlaybackFlushed) flushedEvents.add(it) }) { now }
+        pb.audio(provider("p"), sound, true, "r1")
+        assertFalse(pb.drained())
+        pb.play()
+        now += 40
+        assertFalse(pb.drained())
+        // Continuous 40ms silent keepalive frames arrive and sit in device buffer after audible speech ended.
+        pb.audio(provider("p"), quiet, true, "r1")
+        pb.play()
+        latSink.queuedBytes = quiet.size
+        pb.observe()
+        assertFalse(pb.drained()) // still within outputLatencyMs (200) + SETTLE_MS (200)
+        now += 450
+        assertTrue(pb.drained())
+
+        // Failed flush retains device-buffered IDs for the next successful flush.
+        lat = 0L
+        pb.audio(provider("p2"), sound, true, "kept")
+        pb.play()
+        latSink.failFlush = true
+        assertThrows(java.io.IOException::class.java) { pb.flush() }
+        assertTrue(flushedEvents.isEmpty())
+        latSink.failFlush = false
+        pb.flush()
+        assertEquals(listOf(VoiceCallEvent.PlaybackFlushed(listOf("r1", "kept"))), flushedEvents)
+    }
+
+    @Test fun replyTurnHoldsHalfDuplexMicThroughPausesAndClearsOnSettlementOrQuietTimeout() {
+        var done = false
+        val pb = VoicePlayback(
+            sink,
+            halfDuplex = true,
+            emit = {},
+            clock = { now },
+            holdReplyTurn = true,
+            replyDone = { done },
+        )
+        pb.audio(provider("p"), sound, true, "r1")
+        pb.play()
+        sink.queuedBytes = 0
+        now += 40
+        pb.observe()
+        // 1.5s inter-sentence gap (> 200ms SETTLE_MS, < 3,000ms OVERALL_REPLY_SETTLE_MS): mic stays gated and speaking.
+        now += 1500
+        assertTrue(pb.gated)
+        assertTrue(pb.speaking)
+
+        // Once the turn/response is marked done, the quiet pause ends the reply turn immediately.
+        done = true
+        assertFalse(pb.gated)
+        assertFalse(pb.speaking)
+
+        // If response.done is lost (done stays false), 3s of quiet releases the reply turn automatically.
+        done = false
+        pb.words(VoiceCallEvent.TranscriptDelta("r2", "Hello"), "Hello")
+        assertTrue(pb.gated)
+        assertTrue(pb.speaking)
+        now += 600 // caption hold expires, 3s quiet timer begins
+        pb.observe()
+        assertTrue(pb.gated)
+        now += OVERALL_REPLY_SETTLE_MS - 1
+        assertTrue(pb.gated)
+        now += 1
+        assertFalse(pb.gated)
+        assertFalse(pb.speaking)
     }
 }

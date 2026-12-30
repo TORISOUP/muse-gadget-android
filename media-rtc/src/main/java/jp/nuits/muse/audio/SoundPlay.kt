@@ -27,6 +27,67 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val MAX_SOUND_BYTES = 512 * 1024
 private const val MAX_DURATION_MS = 30_000
+const val DEFAULT_SOUND_ECHO_TAIL_MS = 220L
+
+/**
+ * Tracks active device sound playback (`sound.play` and optional local chimes) plus a post-playback
+ * acoustic echo tail ([echoTailMs], default 220 ms) so microphone capture and wake-word detection
+ * can suppress the gadget's own speaker output, matching the official firmware's playback gate.
+ */
+class PlaybackEchoGuard(val echoTailMs: Long = DEFAULT_SOUND_ECHO_TAIL_MS) {
+    init {
+        require(echoTailMs >= 0L) { "Echo tail must be non-negative" }
+    }
+
+    @Volatile
+    private var tailUntilElapsedMs: Long = Long.MIN_VALUE
+
+    @Synchronized
+    private fun extendUntil(untilElapsedMs: Long) {
+        if (tailUntilElapsedMs == Long.MIN_VALUE || untilElapsedMs > tailUntilElapsedMs) {
+            tailUntilElapsedMs = untilElapsedMs
+        }
+    }
+
+    /** Updates and checks suppression for a boolean busy state at [nowElapsedMs]. */
+    fun isActive(busy: Boolean, nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
+        if (busy) {
+            extendUntil(nowElapsedMs + echoTailMs)
+            return true
+        }
+        val until = tailUntilElapsedMs
+        return until != Long.MIN_VALUE && nowElapsedMs < until
+    }
+
+    /** Updates and checks suppression for [player] (plus any active local chime hold) at [nowElapsedMs]. */
+    fun isActive(player: SoundPlayer?, nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
+        val own = isActive(busy = player?.state == SoundPlayer.State.BUSY, nowElapsedMs = nowElapsedMs)
+        return own || (player?.isPlayingOrInEchoTail(nowElapsedMs) == true)
+    }
+
+    /**
+     * True when microphone audio captured from [captureStartElapsedMs] can contain [player]'s output.
+     * Audio can be read well after it was captured, so checking only [nowElapsedMs] would let the
+     * end of a sound through once its tail has passed.
+     */
+    fun overlaps(
+        player: SoundPlayer?,
+        captureStartElapsedMs: Long,
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+    ): Boolean = isActive(player, nowElapsedMs) || isActive(player, captureStartElapsedMs)
+
+    /** Holds suppression for [durationMs] from [nowElapsedMs] (for example, while a local chime plays). */
+    fun suppressFor(durationMs: Long, nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()) {
+        require(durationMs >= 0L) { "Suppression duration must be non-negative" }
+        if (durationMs > 0L) extendUntil(nowElapsedMs + durationMs)
+    }
+
+    /** Clears any remaining post-playback tail immediately. */
+    @Synchronized
+    fun clear() {
+        tailUntilElapsedMs = Long.MIN_VALUE
+    }
+}
 
 internal fun soundPath(path: String): String {
     val file = path.trimStart('/')
@@ -51,6 +112,10 @@ interface SoundPlayer {
     val interruptions: Long
     /** Run beforeStart immediately before playback, after decoding or asynchronous preparation. */
     suspend fun play(mp3: ByteArray, limitMs: Int, beforeStart: () -> Unit): Int
+
+    /** True while producing audible output or within the post-playback acoustic echo tail. */
+    fun isPlayingOrInEchoTail(nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()): Boolean =
+        state == State.BUSY
 }
 
 private fun SoundPlayer.requireIdle() {
@@ -62,13 +127,23 @@ private fun SoundPlayer.requireIdle() {
     }
 }
 
-class AndroidSoundPlayer : SoundPlayer, Closeable {
+class AndroidSoundPlayer(
+    echoTailMs: Long = DEFAULT_SOUND_ECHO_TAIL_MS,
+) : SoundPlayer, Closeable {
     private val main = Handler(Looper.getMainLooper())
-    private class Playback(val player: MediaPlayer, val prepared: CompletableDeferred<Unit> = CompletableDeferred())
+    private class Playback(
+        val player: MediaPlayer,
+        val prepared: CompletableDeferred<Unit> = CompletableDeferred(),
+        @Volatile var started: Boolean = false,
+    )
     @Volatile private var active: Playback? = null
     @Volatile private var closed = false
     private val stops = AtomicLong()
+    private val echoGuard = PlaybackEchoGuard(echoTailMs)
     override val interruptions get() = stops.get()
+
+    override fun isPlayingOrInEchoTail(nowElapsedMs: Long): Boolean =
+        !closed && echoGuard.isActive(busy = active?.started == true, nowElapsedMs = nowElapsedMs)
     @Volatile var muted = false
         set(value) {
             field = value
@@ -136,6 +211,8 @@ class AndroidSoundPlayer : SoundPlayer, Closeable {
                     require(duration > 0)
                     if (muted) throw CommandFailure("muted", "Sound is muted")
                     beforeStart()
+                    playback.started = true
+                    echoGuard.isActive(busy = true)
                     player.start()
                     main.postDelayed({ release(playback) }, player, limitMs.toLong())
                     duration
@@ -149,6 +226,9 @@ class AndroidSoundPlayer : SoundPlayer, Closeable {
 
     private fun release(playback: Playback, error: CommandFailure? = null) {
         if (active !== playback) return
+        if (playback.started) {
+            echoGuard.isActive(busy = true)
+        }
         main.removeCallbacksAndMessages(playback.player)
         active = null
         playback.player.release()
@@ -162,6 +242,7 @@ class AndroidSoundPlayer : SoundPlayer, Closeable {
             closed = true
         }
         interrupt()
+        echoGuard.clear()
     }
 }
 

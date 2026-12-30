@@ -88,4 +88,31 @@ class CrashReportsTest {
         runCatching { reports.trackService("boot") { throw kotlinx.coroutines.CancellationException() } }
         reports.trackService("boot") { reports.sendPending { fail() } }
     }
+
+    private class ExceptionWithAVeryLongSimpleClassNameExceedingFortySevenCharacters : RuntimeException("secret")
+
+    @Test fun causeAndVersionObeyErrorReportProtocolLimits() = runBlocking {
+        val store = GadgetStateStore(temp.newFolder())
+        store.saveNewPairing(pairing)
+        store.dir.resolve("error_report.json").writeText(
+            """{"count":0,"version":"v0.5.0-日本語-\u0001-123456789012345678901234567890"}"""
+        )
+        runCatching {
+            store.crashReports.trackService("boot") {
+                throw ExceptionWithAVeryLongSimpleClassNameExceedingFortySevenCharacters()
+            }
+        }
+        var checked = false
+        store.crashReports.sendPending { msg ->
+            checked = true
+            val report = msg.getJSONObject("report")
+            val version = report.getString("version")
+            val cause = report.getJSONObject("fault").getString("cause")
+            assertTrue(version.length <= CrashReports.MAX_VERSION_CHARS)
+            assertTrue(version.all { it in ' '..'~' })
+            assertEquals(CrashReports.MAX_CAUSE_CHARS, cause.length)
+            assertTrue(cause.all { it in ' '..'~' })
+        }
+        assertTrue(checked)
+    }
 }

@@ -17,18 +17,24 @@ class LinkLifecycleTest {
         var rejectAt = Int.MAX_VALUE
         var throws = false
         var aborted = false
+        var closedCode: Int? = null
         var resetError = false
+        val sentFrames = mutableListOf<ByteArray>()
         override fun request() = Request.Builder().url("https://localhost/").build()
         override fun queueSize() = 0L
         override fun send(text: String) = error("binary only")
         override fun send(bytes: ByteString): Boolean {
+            sentFrames += bytes.toByteArray()
             onSend(++sends)
             if (sends != rejectAt) return true
             if (resetError) error("reset failed")
             if (throws) throw IOException("synthetic send failure")
             return false
         }
-        override fun close(code: Int, reason: String?) = true
+        override fun close(code: Int, reason: String?): Boolean {
+            closedCode = code
+            return true
+        }
         override fun cancel() { aborted = true }
     }
 
@@ -163,5 +169,51 @@ class LinkLifecycleTest {
         assertEquals("link.unpaired", messages.single().getString("event"))
         assertThrows(IllegalArgumentException::class.java) { decoder.feed(byteArrayOf()) }
         assertThrows(IllegalArgumentException::class.java) { ControlFraming.Decoder().feed(oversized) }
+    }
+
+    @Test fun oversizedWebSocketFrameClosesWith1009AndPostHandshakeTextIsIgnored() = runBlocking {
+        val socket = Socket()
+        val link = LinkSession(
+            "localhost", "vm", "synthetic",
+            DeviceDescription("gadget-112233", "Test", "1"),
+            commands = { listOf(Command("app.ping", "ping") { JSONObject().put("pong", true) }) },
+            httpClient = OkHttpClient(),
+        )
+        fun set(name: String, value: Any) = LinkSession::class.java.getDeclaredField(name).apply {
+            isAccessible = true
+            set(link, value)
+        }
+        fun cipher() = NoiseXX.CipherState().apply { initializeKey(ByteArray(32)) }
+        set("ws", socket)
+        set("transport", NoiseTransport(cipher(), cipher()))
+        set("transportActive", true)
+        LinkSession::class.java.getDeclaredField("transportReady").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(link) as CompletableDeferred<Unit>).complete(Unit)
+        }
+        link.openControlStream()
+
+        // Invoke arriving BEFORE link.register reply must still execute.
+        val invokeBytes = ControlFraming.encodeMessage(
+            JSONObject().put("method", "link.invoke").put("id", "inv-1")
+                .put("command", "app.ping").put("params", JSONObject())
+        )
+        val sendsBefore = socket.sends
+        link.handleControlBytes(invokeBytes)
+        withTimeout(1_000) {
+            while (socket.sends <= sendsBefore) delay(10)
+        }
+
+        // Post-handshake small text frame is ignored; oversized text & binary frames close with 1009.
+        val listener = link.SocketListener(CompletableDeferred())
+        listener.onMessage(socket, "unexpected text after handshake")
+        assertNull(socket.closedCode)
+        // Multi-byte UTF-8 text exceeding 128 KiB (44,000 x 3 bytes = 132,000 > 131,072) closes with 1009.
+        listener.onMessage(socket, "あ".repeat(44_000))
+        assertEquals(1009, socket.closedCode)
+        socket.closedCode = null
+        listener.onMessage(socket, ByteString.of(*ByteArray(LinkSession.MAX_WS_MESSAGE_BYTES + 1)))
+        assertEquals(1009, socket.closedCode)
     }
 }

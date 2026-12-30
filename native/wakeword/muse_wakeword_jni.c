@@ -1,3 +1,7 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <jni.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -10,22 +14,28 @@
 
 #include "ww_runner.h"
 #include "window_score.h"
+#include "resample24_to_16.h"
+#include "resample48_to_16.h"
 
 ww_detector_t *muse_ww_detector(ww_runner_t *runner);
 
-typedef struct muse_ww_resampler muse_ww_resampler_t;
-muse_ww_resampler_t *muse_ww_resampler_create(void);
-void muse_ww_resampler_destroy(muse_ww_resampler_t *r);
-void muse_ww_resampler_reset(muse_ww_resampler_t *r);
-size_t muse_ww_resampler_feed(muse_ww_resampler_t *r, const int16_t *in, size_t n, int16_t *out);
-
 typedef struct {
     ww_runner_t *runner;
-    muse_ww_resampler_t *resampler;
+    muse_ww_resampler24_t *resampler;
+    muse_ww_resampler48_t *resampler48;
+    int last_rate;
+    bool suppressed;
     float peak_score;
     float peak_mean;
     uint8_t *model; /* ww_runner borrows this until destroy. */
 } jni_ww_ctx_t;
+
+static void select_rate(jni_ww_ctx_t *ctx, int rate) {
+    if (ctx->last_rate == rate) return;
+    if (ctx->last_rate == 24000) muse_ww_resampler24_reset(ctx->resampler);
+    else if (ctx->last_rate == 48000) muse_ww_resampler48_reset(ctx->resampler48);
+    ctx->last_rate = rate;
+}
 
 static void on_score_cb(void *user_ctx, float probability) {
     jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)user_ctx;
@@ -99,8 +109,11 @@ Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeCreate(
         free(ctx);
         return 0;
     }
-    ctx->resampler = muse_ww_resampler_create();
-    if (ctx->resampler == NULL) {
+    ctx->resampler = muse_ww_resampler24_create();
+    ctx->resampler48 = muse_ww_resampler48_create();
+    if (ctx->resampler == NULL || ctx->resampler48 == NULL) {
+        if (ctx->resampler != NULL) muse_ww_resampler24_destroy(ctx->resampler);
+        if (ctx->resampler48 != NULL) muse_ww_resampler48_destroy(ctx->resampler48);
         ww_runner_destroy(ctx->runner);
         free(ctx->model);
         free(ctx);
@@ -123,8 +136,12 @@ Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeDestroy(
         return;
     }
     if (ctx->resampler != NULL) {
-        muse_ww_resampler_destroy(ctx->resampler);
+        muse_ww_resampler24_destroy(ctx->resampler);
         ctx->resampler = NULL;
+    }
+    if (ctx->resampler48 != NULL) {
+        muse_ww_resampler48_destroy(ctx->resampler48);
+        ctx->resampler48 = NULL;
     }
     if (ctx->runner != NULL) {
         ww_runner_destroy(ctx->runner);
@@ -144,15 +161,177 @@ Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeReset(
     (void)env;
     (void)clazz;
     jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)(uintptr_t)handle;
-    if (ctx == NULL || ctx->runner == NULL || ctx->resampler == NULL) {
+    if (ctx == NULL || ctx->runner == NULL || ctx->resampler == NULL || ctx->resampler48 == NULL) {
         return JNI_FALSE;
     }
-    muse_ww_resampler_reset(ctx->resampler);
+    if (threshold != 0.0f && !(threshold > 0.0f && threshold < 1.0f)) {
+        return JNI_FALSE;
+    }
+    muse_ww_resampler24_reset(ctx->resampler);
+    muse_ww_resampler48_reset(ctx->resampler48);
+    ctx->last_rate = 0;
+    ctx->suppressed = false;
+    ww_runner_set_suppressed(ctx->runner, false);
     ww_runner_reset(ctx->runner);
     if (threshold > 0.0f) muse_ww_detector(ctx->runner)->cutoff = threshold;
     ctx->peak_score = 0.0f;
     ctx->peak_mean = 0.0f;
     return ww_runner_ok(ctx->runner) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeResetWindow(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle,
+    jfloat threshold
+) {
+    (void)env;
+    (void)clazz;
+    jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)(uintptr_t)handle;
+    if (ctx == NULL || ctx->runner == NULL) {
+        return JNI_FALSE;
+    }
+    if (threshold != 0.0f && !(threshold > 0.0f && threshold < 1.0f)) {
+        return JNI_FALSE;
+    }
+    ww_detector_t *det = muse_ww_detector(ctx->runner);
+    ww_detector_reset(det);
+    if (threshold > 0.0f) det->cutoff = threshold;
+    ctx->peak_score = 0.0f;
+    ctx->peak_mean = 0.0f;
+    return ww_runner_ok(ctx->runner) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeSetSuppressed(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle,
+    jboolean suppressed
+) {
+    (void)env;
+    (void)clazz;
+    jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)(uintptr_t)handle;
+    if (ctx == NULL || ctx->runner == NULL || ctx->resampler == NULL || ctx->resampler48 == NULL) {
+        return JNI_FALSE;
+    }
+    bool want = suppressed == JNI_TRUE;
+    if (ctx->suppressed == want) {
+        return ww_runner_ok(ctx->runner) ? JNI_TRUE : JNI_FALSE;
+    }
+    ctx->suppressed = want;
+    muse_ww_resampler24_reset(ctx->resampler);
+    muse_ww_resampler48_reset(ctx->resampler48);
+    ctx->last_rate = 0;
+    ctx->peak_score = 0.0f;
+    ctx->peak_mean = 0.0f;
+    ww_runner_set_suppressed(ctx->runner, want);
+    if (!want) {
+        ww_runner_reset(ctx->runner);
+    }
+    return ww_runner_ok(ctx->runner) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeIsSuppressed(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle
+) {
+    (void)env;
+    (void)clazz;
+    jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)(uintptr_t)handle;
+    return (ctx != NULL && ctx->suppressed) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeSetThreshold(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle,
+    jfloat threshold
+) {
+    (void)env;
+    (void)clazz;
+    jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)(uintptr_t)handle;
+    if (ctx == NULL || ctx->runner == NULL || !(threshold > 0.0f && threshold < 1.0f)) {
+        return JNI_FALSE;
+    }
+    muse_ww_detector(ctx->runner)->cutoff = threshold;
+    return ww_runner_ok(ctx->runner) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeGetThreshold(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle
+) {
+    (void)env;
+    (void)clazz;
+    jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)(uintptr_t)handle;
+    if (ctx == NULL || ctx->runner == NULL) {
+        return 0.0f;
+    }
+    return muse_ww_detector(ctx->runner)->cutoff;
+}
+
+/*
+ * Feeds 16 kHz mono signed 16-bit PCM frames directly to ExecuTorch + ESP-NN
+ * wake-word detection without resampling.
+ * Returns: 1 = wake detected, 0 = no wake, -1 = error.
+ */
+JNIEXPORT jint JNICALL
+Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeFeed16k(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle,
+    jshortArray pcm16k,
+    jint frames
+) {
+    (void)clazz;
+    jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)(uintptr_t)handle;
+    if (ctx == NULL || ctx->runner == NULL || pcm16k == NULL || frames < 0) {
+        return -1;
+    }
+    if (frames == 0) {
+        select_rate(ctx, 16000);
+        return 0;
+    }
+    jsize len = (*env)->GetArrayLength(env, pcm16k);
+    if (frames > len) {
+        return -1;
+    }
+    if (ctx->suppressed) {
+        return 0;
+    }
+    jshort *in_ptr = (*env)->GetShortArrayElements(env, pcm16k, NULL);
+    if (in_ptr == NULL) {
+        return -1;
+    }
+    select_rate(ctx, 16000);
+
+    int result = 0;
+    int offset = 0;
+    while (offset < frames) {
+        int chunk = frames - offset;
+        if (chunk > 16000) {
+            chunk = 16000;
+        }
+        ww_event_t ev = ww_runner_feed(ctx->runner, (const int16_t *)(in_ptr + offset), (size_t)chunk);
+        if (ev == WW_EVENT_WAKE) {
+            result = 1;
+        }
+        if (!ww_runner_ok(ctx->runner)) {
+            result = -1;
+            break;
+        }
+        offset += chunk;
+    }
+
+    (*env)->ReleaseShortArrayElements(env, pcm16k, in_ptr, JNI_ABORT);
+    return result;
 }
 
 /*
@@ -174,16 +353,21 @@ Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeFeed24k(
         return -1;
     }
     if (frames == 0) {
+        select_rate(ctx, 24000);
         return 0;
     }
     jsize len = (*env)->GetArrayLength(env, pcm24k);
     if (frames > len) {
         return -1;
     }
+    if (ctx->suppressed) {
+        return 0;
+    }
     jshort *in_ptr = (*env)->GetShortArrayElements(env, pcm24k, NULL);
     if (in_ptr == NULL) {
         return -1;
     }
+    select_rate(ctx, 24000);
 
     int16_t stack_out[1600];
     int result = 0;
@@ -193,7 +377,7 @@ Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeFeed24k(
         if (chunk > 2394) {
             chunk = 2394; /* <= 1597 output samples at 2:3 ratio */
         }
-        size_t n16 = muse_ww_resampler_feed(
+        size_t n16 = muse_ww_resampler24_feed(
             ctx->resampler,
             (const int16_t *)(in_ptr + offset),
             (size_t)chunk,
@@ -213,6 +397,72 @@ Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeFeed24k(
     }
 
     (*env)->ReleaseShortArrayElements(env, pcm24k, in_ptr, JNI_ABORT);
+    return result;
+}
+
+/*
+ * Feeds 48 kHz mono signed 16-bit PCM frames, decimates 3:1 to 16 kHz in native C
+ * in a single low-pass stage, and runs ExecuTorch + ESP-NN wake-word detection.
+ * Returns: 1 = wake detected, 0 = no wake, -1 = error.
+ */
+JNIEXPORT jint JNICALL
+Java_jp_nuits_muse_wakeword_MuseWakeWordNative_nativeFeed48k(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle,
+    jshortArray pcm48k,
+    jint frames
+) {
+    (void)clazz;
+    jni_ww_ctx_t *ctx = (jni_ww_ctx_t *)(uintptr_t)handle;
+    if (ctx == NULL || ctx->runner == NULL || ctx->resampler48 == NULL || pcm48k == NULL || frames < 0) {
+        return -1;
+    }
+    if (frames == 0) {
+        select_rate(ctx, 48000);
+        return 0;
+    }
+    jsize len = (*env)->GetArrayLength(env, pcm48k);
+    if (frames > len) {
+        return -1;
+    }
+    if (ctx->suppressed) {
+        return 0;
+    }
+    jshort *in_ptr = (*env)->GetShortArrayElements(env, pcm48k, NULL);
+    if (in_ptr == NULL) {
+        return -1;
+    }
+    select_rate(ctx, 48000);
+
+    int16_t stack_out[1600];
+    int result = 0;
+    int offset = 0;
+    while (offset < frames) {
+        int chunk = frames - offset;
+        if (chunk > 4797) {
+            chunk = 4797; /* <= 1599 output samples at 1:3 ratio */
+        }
+        size_t n16 = muse_ww_resampler48_feed(
+            ctx->resampler48,
+            (const int16_t *)(in_ptr + offset),
+            (size_t)chunk,
+            stack_out
+        );
+        if (n16 > 0) {
+            ww_event_t ev = ww_runner_feed(ctx->runner, stack_out, n16);
+            if (ev == WW_EVENT_WAKE) {
+                result = 1;
+            }
+            if (!ww_runner_ok(ctx->runner)) {
+                result = -1;
+                break;
+            }
+        }
+        offset += chunk;
+    }
+
+    (*env)->ReleaseShortArrayElements(env, pcm48k, in_ptr, JNI_ABORT);
     return result;
 }
 
