@@ -255,7 +255,7 @@ class RealtimeVideoCall(
             val now = monotonicMs()
             if (rtc.lost.isCompleted || now - rtc.lastMediaMs.get() > mediaMs) return "media_lost"
             if (now - started >= overallMs) return "overall_timeout"
-            val playing = playback.playing(now)
+            val playing = playback.speaking(inputLatency)
             if (silenceTimer?.expired(playing, now) ?: (!playing && now - activityMs >= idleMs)) return "idle_timeout"
             delay(100)
         }
@@ -278,8 +278,8 @@ class RealtimeVideoCall(
                     10L
                 }
                 val now = monotonicMs()
-                if (playback.playing(now)) activityMs = now
                 val active = playback.speaking(inputLatency)
+                if (active) activityMs = now
                 if (active != speaking) {
                     speaking = active
                     onEvent(VideoCallEvent.AudioLevel(0, active))

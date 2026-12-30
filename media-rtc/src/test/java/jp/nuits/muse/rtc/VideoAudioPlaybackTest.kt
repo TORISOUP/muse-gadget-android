@@ -81,10 +81,25 @@ class VideoAudioPlaybackTest {
         advance(215)
         assertFalse(player.playing(now))
         assertTrue(player.speaking(20))
-        advance(319)
+        advance(819)
         assertTrue(player.speaking(20))
         advance(1)
         assertFalse(player.speaking(20))
+    }
+
+    @Test fun speechResumingAfterAnEightHundredMillisecondPauseKeepsInputClosed() {
+        player.enqueue(speech)
+        advance(80)
+        player.pump(sink, true)
+        advance(820)
+        assertTrue(player.speaking(0))
+        player.enqueue(speech)
+        advance(80)
+        player.pump(sink, true)
+        advance(1019)
+        assertTrue(player.speaking(0))
+        advance(1)
+        assertFalse(player.speaking(0))
     }
 
     @Test fun fullDuplexHasNoExtraGuard() {

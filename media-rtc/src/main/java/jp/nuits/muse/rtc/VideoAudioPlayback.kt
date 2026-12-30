@@ -14,7 +14,7 @@ internal class VideoAudioPlayback(
     private companion object {
         const val BYTES_PER_MS = RealtimeVoiceCall.SAMPLE_RATE * 2 / 1000
         const val TARGET_MS = 80L
-        const val MIC_GUARD_MS = 300L
+        const val MIC_GUARD_MS = 1000L - RealtimeVoiceCall.SETTLE_MS
     }
 
     private data class Frame(val pcm: ByteArray, val audible: Boolean, val received: Long)
