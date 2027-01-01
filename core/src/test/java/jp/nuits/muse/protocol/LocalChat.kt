@@ -81,7 +81,7 @@ private suspend fun LinkSession.exerciseWaits() {
     val empty = sendAndWait(text, "wait-empty", 5000)
     check(empty.problem == null && empty.reply == "" && !empty.partial)
     for ((name, input) in listOf(
-        "wait-text" to text,
+        "wait-text" to ChatMessage.Text("  \t\u3000日本語\u00a0می\u200cروم\u202f👩\u200d💻\u3000  "),
         "wait-image" to ChatMessage.Image("PNG".encodeToByteArray(), "image/png", "caption"),
         "wait-wav" to ChatMessage.Voice("RIFF".encodeToByteArray()),
     )) {

@@ -1,9 +1,9 @@
 {
   "repo": "https://github.com/meta/muse-gadget-sdk.git",
   "branch": "main",
-  "baselineCommit": "85de4517137af1b21074e2a78fd926773b4d42a0",
-  "baselineCommitDate": "2026-12-31T06:17:32-08:00",
-  "baselineSubject": "esp32: add an opt-in read-only AXP2101 charger snapshot (#1036)",
+  "baselineCommit": "9fd0eb4691110288df818312249209199a854a04",
+  "baselineCommitDate": "2027-01-01T06:18:47-08:00",
+  "baselineSubject": "linux: preserve whitespace in terminal chat messages (#1051)",
   "scopeRules": [
     {
       "patterns": [
@@ -14,6 +14,19 @@
       "kotlinTargets": [
         "media-rtc/src/main/java/jp/nuits/muse/rtc"
       ]
+    },
+    {
+      "patterns": [
+        "linux/src/musegadget/voice_audio.py"
+      ],
+      "category": "in_scope",
+      "kotlinTargets": [
+        "media-rtc/src/main/java/jp/nuits/muse/audio",
+        "media-rtc/src/main/java/jp/nuits/muse/protocol",
+        "media-rtc/src/main/java/jp/nuits/muse/rtc",
+        "wakeword/src/main/java/jp/nuits/muse/wakeword"
+      ],
+      "note": "Review direct AudioRecord reads and triggered buffering separately from the Linux callback queue."
     },
     {
       "patterns": [
@@ -65,7 +78,8 @@
       "category": "review_test",
       "kotlinTargets": [
         "tools/interop",
-        "media-rtc/src/test"
+        "media-rtc/src/test",
+        "wakeword/src/test"
       ]
     },
     {

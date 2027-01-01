@@ -144,6 +144,8 @@ class ChatPeer:
         if side == "wait-mismatch":
             self.response(sid, b'{"message_id":"u","session_id":"main"}')
             return
+        if side == "wait-text":
+            assert body["message"] == "  \t\u3000日本語\u00a0می\u200cروم\u202f👩\u200d💻\u3000  "
         if side == "wait-image":
             assert body["items"][0] == {"type": "text", "text": "caption"}
             assert body["items"][1]["data_base64"] == base64.b64encode(b"PNG").decode()
