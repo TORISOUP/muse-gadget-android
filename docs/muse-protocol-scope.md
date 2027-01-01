@@ -27,7 +27,7 @@
 | `pair`、`--timeout`、`--force`、`info`、`unpair` | `AndroidBlePairingServer.start`、`GadgetStateStore.loadOrCreateIdentity`、`loadPairing`、`unpairIfOwner`。広告・権限・名前の復元は Android の制約を受ける。 |
 | `run`、`--run-as`、`--verbose` | `GadgetService` と登録した `Command`。実行権限はアプリの UID。プロセスのユーザー変更や Linux サービス起動は行わない。状態は `ServiceEvent` で受け取る。 |
 | `doctor` | `checkCredentials`、`diagnose`、`checkAudio`、`WakeWordDetector.selfCheck`。OS のサービスマネージャーの代わりにアプリでサービスの稼働を確認する。 |
-| `chat`、`send-user-msg`、`--session-id`、`--wait`、`--image` | `subscribeChat`、`LiveUsers`、`LiveReplies`、`MuseTurn`、`sendAndWait`。端末の編集・描画・履歴スクロールは利用アプリで実装する。 |
+| `chat`、`send-user-msg`、`--session-id`、`--wait`、`--image` | `subscribeChat`、`LiveUsers`、`LiveReplies`、`MuseTurn`、`sendAndWait`。本文の前後の空白、タブ、Unicode 空白、結合制御文字（ZWNJ・ZWJ）はそのまま送る。端末の編集・描画・履歴スクロールは利用アプリで実装する。 |
 | `voice-call`、`--vm-id`、`--app-id`、`--thread-id` | `withCallSession`、`RealtimeVoiceCall`、`RealtimeVideoCall`。VM は完全一致で選ぶ。 |
 | `--live`、`--in-wav`、`--out-wav`、`--full-duplex`、`--mic-threshold`、`--mic-stats`、`--idle-timeout`、`--overall-timeout` | `AndroidMic24kCapture`、`AndroidPcm24kTrack`、`WavAudio`、各通話の引数。閾値の統計は音声通話で取得する。 |
 | `--wake-word`、`--wake-model`、`--wake-sensitivity`、`--wake-timeout` | `WakeWordDetector`、`listenForCalls`。起動語を使わない場合は検出器を起動しない。 |
@@ -35,6 +35,8 @@
 | Linux の例と ESP32 | 外部リングの HTTP 受信とコマンド監査のサンプルは各利用アプリの処理。投稿は `sendChat`、許可判定は `Command` のハンドラーで行う。ESP32 のチャット・効果音・アバター・起動語などの通信とデータ形式を追跡する。 |
 | ESP32 のアバター表示 | Android では `AvatarSync` が静止画とクリップを同期し、`AvatarAssets` で利用アプリにファイルを渡す。描画と再生制御はアプリが担う。ESP32 では音量のドラッグ中やタイルの移動中、アバター画面を離れている間はデコードを一時停止する。LVGL の画面更新中に同じフレームを保持する処理と、解放後の PSRAM 容量に応じたデコードの再試行も ESP32 固有。 |
 | ESP32 の最新返信画面 | 円形・矩形パネルに合わせたタイトル、本文のスクロール領域、新着返信ボタンの配置は ESP32 固有。Android では利用アプリが返信画面を構成する。 |
+
+Linux の `LiveAudio` は録音キューに最新の 8 フレームを残し、同じ読み取りループ内で連番が飛んだ分を終了時に報告する。Android の `AndroidMic24kCapture` は `AudioRecord` から直接読み取るため、このキューの欠落数は取得しない。起動語検出後の `PreRollFrameBuffer` は読み取りが遅れても順序を保ち、上限を超えるライブ入力は `WakeWordBacklogException` で通知する。検出前の古い音声の破棄やリセット時の未読分は対象外。
 
 MCU の中継、別製品のスマホアプリ、ボードごとの入出力・描画、OS ごとのインストール手順やサービス定義は配布する AAR に含めない。VM のデータに対する HTTP 要求と、Android 端末のファイル操作は別の権限を持つ。
 

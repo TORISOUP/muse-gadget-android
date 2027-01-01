@@ -68,7 +68,8 @@ FEATURES = [
      "roomNoiseIsNeverSpeechHoweverItsLevelSteps tonesBeepsAndTheirSequencesAreNotSpeech theFrameSizeOfTheSourceDoesNotChangeTheResult "
      "quietSyllablesAreSpeechOnEveryPath thePreRollDoesNotLendItsLastFramesToTheWakeGuard "
      "captureEndIsFixedAtTheReadAndUnknownForUntimedBacklog backlogWithoutATimestampStaysOldUntilTheReaderHasCaughtUp "
-     "captureDefersMicrophoneProbeAndAudioRecordUntilFirstRead"),
+     "captureDefersMicrophoneProbeAndAudioRecordUntilFirstRead "
+     "liveCapturePreservesOrderUntilOverflowAndResetStartsClean liveOverflowIsExplicitAndCannotTriggerAnotherCall"),
     ("rtc video_call voice_video",
      "rtc_media_dns rtc_rtp rtc_srtp video_call",
      "RealtimeVideoCall RtcMediaSession RtcJoin AndroidH264SurfaceDecoder VideoStream VideoOutputs VideoInput",

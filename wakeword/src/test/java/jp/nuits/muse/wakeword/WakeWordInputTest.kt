@@ -36,6 +36,29 @@ class WakeWordInputTest {
         assertEquals(26, detector.count)
     }
 
+    @Test fun liveCapturePreservesOrderUntilOverflowAndResetStartsClean() {
+        val buffer = PreRollFrameBuffer(maxPreRollBytes = 0, maxStartupBytes = 8 * 1920)
+        fun push(index: Int) = buffer.pushFrame(ByteArray(1920) { index.toByte() }, 0)
+        fun read() = requireNotNull(buffer.pollTriggeredFrame()).first().toInt()
+
+        buffer.startCapture()
+        push(0)
+        assertEquals(0, read())
+        for (index in 1..8) push(index)
+        assertEquals(1, read())
+        push(9)
+        for (index in 2..9) assertEquals(index, read())
+
+        for (index in 10..17) push(index)
+        assertThrows(WakeWordBacklogException::class.java) { push(18) }
+        assertThrows(WakeWordBacklogException::class.java) { buffer.pollTriggeredFrame() }
+        buffer.reset()
+        buffer.startCapture()
+        push(19)
+        assertEquals(19, read())
+        assertNull(buffer.pollTriggeredFrame())
+    }
+
     @Test fun liveOverflowIsExplicitAndCannotTriggerAnotherCall() = runBlocking {
         val detector = Detector()
         val failure = runCatching {
