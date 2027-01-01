@@ -1,7 +1,5 @@
 package jp.nuits.muse.rtc
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.round
@@ -18,6 +16,8 @@ class Pcm16To24 {
     companion object {
         private const val HALF = 144
         private const val HISTORY = 128
+        private const val HISTORY_MASK = HISTORY - 1
+
         /** The 48 kHz prototype filter, scaled for the gain of 3 the zero stuffing takes away. */
         internal val TAPS: DoubleArray = run {
             val count = 2 * HALF + 1
@@ -31,41 +31,74 @@ class Pcm16To24 {
             val sum = raw.sum()
             DoubleArray(count) { i -> raw[i] * 3.0 / sum }
         }
+
+        // Polyphase decomposition of TAPS for output phases outTotal % 3 == 0, 1, 2.
+        // Produces bit-identical results to the prototype sum without 64-bit modulo/division in the inner loop.
+        private val PHASE0_TAPS = DoubleArray(97) { m -> TAPS[m * 3] }
+        private val PHASE1_TAPS = DoubleArray(96) { m -> TAPS[m * 3 + 1] }
+        private val PHASE2_TAPS = DoubleArray(96) { m -> TAPS[m * 3 + 2] }
     }
 
-    private val history = DoubleArray(HISTORY)
+    // Mirrored ring buffer (2 * HISTORY) lets inner dot products read contiguously without wrap checks.
+    private val history = DoubleArray(HISTORY * 2)
     private var inTotal = 0L
-    private var outTotal = 0L
+
+    fun reset() {
+        history.fill(0.0)
+        inTotal = 0L
+    }
+
+    private fun dot(taps: DoubleArray, firstSampleIdx: Long): Short {
+        val len = taps.size
+        var m = if (firstSampleIdx < 0L) (-firstSampleIdx).toInt() else 0
+        var h = ((firstSampleIdx + m) and HISTORY_MASK.toLong()).toInt()
+        val hist = history
+        var acc = 0.0
+        while (m < len) {
+            acc += taps[m] * hist[h]
+            m++
+            h++
+        }
+        return round(acc).toInt().coerceIn(-32768, 32767).toShort()
+    }
 
     fun feed(pcm16kLe: ByteArray): ByteArray {
         require(pcm16kLe.size % 2 == 0) { "Expected whole PCM16LE samples" }
         val count = pcm16kLe.size / 2
         if (count == 0) return ByteArray(0)
-        val inBuf = ByteBuffer.wrap(pcm16kLe).order(ByteOrder.LITTLE_ENDIAN)
-        val out = ShortArray(count * 3 / 2 + 2)
-        var produced = 0
-        repeat(count) {
-            history[(inTotal % HISTORY).toInt()] = inBuf.short.toDouble()
-            inTotal++
-            while (true) {
-                // Output n sits at 48 kHz position 2n, delayed by HALF so it needs no later input.
-                val p = 2 * outTotal - HALF
-                val last = Math.floorDiv(p + HALF, 3L)
-                if (last > inTotal - 1) break
-                val first = Math.floorDiv(p - HALF + 2, 3L)
-                var acc = 0.0
-                var j = maxOf(first, 0L)
-                while (j <= last) {
-                    acc += TAPS[(3 * j - p + HALF).toInt()] * history[(j % HISTORY).toInt()]
-                    j++
-                }
-                out[produced++] = round(acc).toInt().coerceIn(-32768, 32767).toShort()
-                outTotal++
-            }
-        }
+        // Each even input sample (2k) produces 2 outputs (phases 0 & 1); each odd input (2k+1) produces 1 (phase 2).
+        val evenCount = if ((inTotal and 1L) == 0L) (count + 1) ushr 1 else count ushr 1
+        val produced = count + evenCount
         val bytes = ByteArray(produced * 2)
-        val outBuf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        for (k in 0 until produced) outBuf.putShort(out[k])
+        val hist = history
+        var inPos = 0
+        var outPos = 0
+        var idx = inTotal
+        repeat(count) {
+            val lo = pcm16kLe[inPos].toInt() and 0xFF
+            val hi = pcm16kLe[inPos + 1].toInt() shl 8
+            inPos += 2
+            val sample = (lo or hi).toShort().toDouble()
+            val slot = (idx and HISTORY_MASK.toLong()).toInt()
+            hist[slot] = sample
+            hist[slot + HISTORY] = sample
+            if ((idx and 1L) == 0L) {
+                val s0 = dot(PHASE0_TAPS, idx - 96L).toInt()
+                bytes[outPos] = (s0 and 0xFF).toByte()
+                bytes[outPos + 1] = ((s0 ushr 8) and 0xFF).toByte()
+                val s1 = dot(PHASE1_TAPS, idx - 95L).toInt()
+                bytes[outPos + 2] = (s1 and 0xFF).toByte()
+                bytes[outPos + 3] = ((s1 ushr 8) and 0xFF).toByte()
+                outPos += 4
+            } else {
+                val s2 = dot(PHASE2_TAPS, idx - 95L).toInt()
+                bytes[outPos] = (s2 and 0xFF).toByte()
+                bytes[outPos + 1] = ((s2 ushr 8) and 0xFF).toByte()
+                outPos += 2
+            }
+            idx++
+        }
+        inTotal = idx
         return bytes
     }
 }

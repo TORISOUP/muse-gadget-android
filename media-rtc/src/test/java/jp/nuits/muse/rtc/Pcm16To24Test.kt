@@ -58,6 +58,54 @@ class Pcm16To24Test {
         assertArrayEquals(whole, parts)
     }
 
+    @Test fun polyphaseMatchesPrototypeReferenceBitForBitAndResetsCleanly() {
+        val input = ByteBuffer.allocate(2_400 * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            for (i in 0 until 2_400) {
+                val v = 9_000.0 * sin(2 * PI * 740.0 * i / 16_000) + 5_500.0 * cos(2 * PI * 3_100.0 * i / 16_000)
+                putShort(v.toInt().coerceIn(-32768, 32767).toShort())
+            }
+        }.array()
+
+        // Reference direct prototype convolution
+        val refHistory = DoubleArray(128)
+        var inTotal = 0L
+        var outTotal = 0L
+        val inBuf = ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN)
+        val refOut = ShortArray(2_400 * 3 / 2 + 2)
+        var produced = 0
+        repeat(2_400) {
+            refHistory[(inTotal % 128).toInt()] = inBuf.short.toDouble()
+            inTotal++
+            while (true) {
+                val p = 2 * outTotal - 144
+                val last = Math.floorDiv(p + 144, 3L)
+                if (last > inTotal - 1) break
+                val first = Math.floorDiv(p - 144 + 2, 3L)
+                var acc = 0.0
+                var j = maxOf(first, 0L)
+                while (j <= last) {
+                    acc += Pcm16To24.TAPS[(3 * j - p + 144).toInt()] * refHistory[(j % 128).toInt()]
+                    j++
+                }
+                refOut[produced++] = kotlin.math.round(acc).toInt().coerceIn(-32768, 32767).toShort()
+                outTotal++
+            }
+        }
+        val expected = ByteArray(produced * 2).also { b ->
+            val ob = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+            for (k in 0 until produced) ob.putShort(refOut[k])
+        }
+
+        val fast = Pcm16To24()
+        val actual = fast.feed(input)
+        assertArrayEquals(expected, actual)
+
+        // Reset restores identical cold-start output even after arbitrary prior history.
+        fast.feed(tone(1_200.0, 321))
+        fast.reset()
+        assertArrayEquals(expected, fast.feed(input))
+    }
+
     @Test fun speechBandTonesPassCleanly() {
         for (hz in listOf(300.0, 1_000.0, 3_000.0, 6_000.0, 7_000.0, 7_350.0)) {
             val (amp, rest) = fit(shorts(Pcm16To24().feed(tone(hz, 4_000))), hz)
