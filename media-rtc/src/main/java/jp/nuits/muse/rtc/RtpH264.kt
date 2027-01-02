@@ -1,8 +1,6 @@
 package jp.nuits.muse.rtc
 
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 // ---------------------------------------------------------------------------
 // RTP parsing, H.264 depacketization (RFC 6184), SPS parser & RTCP PLI
@@ -66,10 +64,15 @@ object RtpCodec {
             end -= padding
         }
         val b1 = data[1].toInt() and 0xFF
-        val hdr = ByteBuffer.wrap(data, 2, 10).order(ByteOrder.BIG_ENDIAN)
-        val seq = hdr.short.toInt() and 0xFFFF
-        val ts = hdr.int.toLong() and 0xFFFFFFFFL
-        val ssrc = hdr.int.toLong() and 0xFFFFFFFFL
+        val seq = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
+        val ts = (((data[4].toInt() and 0xFF) shl 24) or
+            ((data[5].toInt() and 0xFF) shl 16) or
+            ((data[6].toInt() and 0xFF) shl 8) or
+            (data[7].toInt() and 0xFF)).toLong() and 0xFFFFFFFFL
+        val ssrc = (((data[8].toInt() and 0xFF) shl 24) or
+            ((data[9].toInt() and 0xFF) shl 16) or
+            ((data[10].toInt() and 0xFF) shl 8) or
+            (data[11].toInt() and 0xFF)).toLong() and 0xFFFFFFFFL
         return RtpPacket(
             payloadType = b1 and 0x7F,
             marker = (b1 and 0x80) != 0,
@@ -88,24 +91,37 @@ object RtpCodec {
         payload: ByteArray,
         marker: Boolean = false,
     ): ByteArray {
-        val out = ByteBuffer.allocate(12 + payload.size).order(ByteOrder.BIG_ENDIAN)
-        out.put(0x80.toByte())
-        out.put((payloadType or (if (marker) 0x80 else 0)).toByte())
-        out.putShort((seq and 0xFFFF).toShort())
-        out.putInt((timestamp and 0xFFFFFFFFL).toInt())
-        out.putInt((ssrc and 0xFFFFFFFFL).toInt())
-        out.put(payload)
-        return out.array()
+        val out = ByteArray(12 + payload.size)
+        out[0] = 0x80.toByte()
+        out[1] = (payloadType or (if (marker) 0x80 else 0)).toByte()
+        out[2] = (seq ushr 8).toByte()
+        out[3] = seq.toByte()
+        out[4] = (timestamp ushr 24).toByte()
+        out[5] = (timestamp ushr 16).toByte()
+        out[6] = (timestamp ushr 8).toByte()
+        out[7] = timestamp.toByte()
+        out[8] = (ssrc ushr 24).toByte()
+        out[9] = (ssrc ushr 16).toByte()
+        out[10] = (ssrc ushr 8).toByte()
+        out[11] = ssrc.toByte()
+        System.arraycopy(payload, 0, out, 12, payload.size)
+        return out
     }
 
-    fun buildPli(senderSsrc: Long, mediaSsrc: Long): ByteArray =
-        ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
-            .put(0x81.toByte())
-            .put(206.toByte())
-            .putShort(2)
-            .putInt((senderSsrc and 0xFFFFFFFFL).toInt())
-            .putInt((mediaSsrc and 0xFFFFFFFFL).toInt())
-            .array()
+    fun buildPli(senderSsrc: Long, mediaSsrc: Long): ByteArray = byteArrayOf(
+        0x81.toByte(),
+        206.toByte(),
+        0,
+        2,
+        (senderSsrc ushr 24).toByte(),
+        (senderSsrc ushr 16).toByte(),
+        (senderSsrc ushr 8).toByte(),
+        senderSsrc.toByte(),
+        (mediaSsrc ushr 24).toByte(),
+        (mediaSsrc ushr 16).toByte(),
+        (mediaSsrc ushr 8).toByte(),
+        mediaSsrc.toByte(),
+    )
 
     fun spsDimensions(accessUnit: ByteArray): Pair<Int, Int>? {
         val nals = splitAnnexBNals(accessUnit)
@@ -264,62 +280,89 @@ class H264Depacketizer {
         const val MAX_UNIT_NALS = 256
     }
 
-    private val nals = ArrayList<ByteArray>()
+    // Direct linear Annex-B assembly buffer: eliminates per-NAL ByteArray copies, FU-A BAOS
+    // doublings, and final ByteArrayOutputStream reallocation (1 exact copy per complete frame).
+    private var unitBuf = ByteArray(16 * 1024)
+    private var unitLen = 0
+    private var nalCount = 0
+    private var unitHasIdr = false
     private var bytes = 0
-    private var fu: ByteArrayOutputStream? = null
-    private var expectedSeq: Int? = null
-    private var timestamp: Long? = null
+    private var inFu = false
+    private var fuStartPos = 0
+    private var fuIsIdr = false
+    private var expectedSeq: Int = -1
+    private var hasTimestamp = false
+    private var timestamp: Long = 0L
     private var broken = false
     var needsKeyframe: Boolean = true
         private set
 
+    private fun ensureCapacity(extra: Int) {
+        val needed = unitLen + extra
+        if (needed <= unitBuf.size) return
+        var cap = unitBuf.size
+        while (cap < needed) cap = cap shl 1
+        unitBuf = unitBuf.copyOf(cap)
+    }
+
+    private fun writeStartCode() {
+        val p = unitLen
+        unitBuf[p] = 0
+        unitBuf[p + 1] = 0
+        unitBuf[p + 2] = 0
+        unitBuf[p + 3] = 1
+        unitLen = p + 4
+    }
+
     fun push(packet: RtpPacket): ByteArray? {
         if (packet.payload.isNotEmpty()) {
-            if (timestamp != null && packet.timestamp != timestamp) {
+            if (hasTimestamp && packet.timestamp != timestamp) {
                 drop()
                 broken = false
             }
             timestamp = packet.timestamp
+            hasTimestamp = true
         }
-        if (expectedSeq != null && packet.seq != expectedSeq) {
+        if (expectedSeq >= 0 && packet.seq != expectedSeq) {
             drop()
         }
         expectedSeq = (packet.seq + 1) and 0xFFFF
         if (!broken) {
             consume(packet.payload)
-            if (bytes > MAX_UNIT_BYTES || nals.size > MAX_UNIT_NALS) {
+            if (bytes > MAX_UNIT_BYTES || nalCount > MAX_UNIT_NALS) {
                 drop()
             }
         }
         if (!packet.marker) return null
-        timestamp = null
-        if (fu != null) drop()
+        hasTimestamp = false
+        if (inFu) drop()
 
-        val finishedNals = ArrayList(nals)
+        val finishedLen = unitLen
+        val finishedNals = nalCount
+        val hasIdr = unitHasIdr
         val wasBroken = broken
-        nals.clear()
+        unitLen = 0
+        nalCount = 0
+        unitHasIdr = false
         bytes = 0
-        fu = null
+        inFu = false
         broken = false
 
-        if (wasBroken || finishedNals.isEmpty()) return null
-        if (finishedNals.any { it.isNotEmpty() && (it[0].toInt() and 0x1F) == 5 }) {
+        if (wasBroken || finishedNals == 0) return null
+        if (hasIdr) {
             needsKeyframe = false
         }
         if (needsKeyframe) return null
 
-        val out = ByteArrayOutputStream(bytes + finishedNals.size * 4)
-        for (nal in finishedNals) {
-            out.write(RtpCodec.START_CODE)
-            out.write(nal)
-        }
-        return out.toByteArray()
+        return unitBuf.copyOf(finishedLen)
     }
 
     private fun drop() {
-        nals.clear()
+        unitLen = 0
+        nalCount = 0
+        unitHasIdr = false
         bytes = 0
-        fu = null
+        inFu = false
         broken = true
         needsKeyframe = true
     }
@@ -327,11 +370,30 @@ class H264Depacketizer {
     private fun consume(payload: ByteArray) {
         if (payload.isEmpty()) return
         bytes += payload.size
+        if (bytes > MAX_UNIT_BYTES) {
+            drop()
+            return
+        }
         val b0 = payload[0].toInt() and 0xFF
         val kind = b0 and 0x1F
         when {
-            kind in 1..23 -> nals.add(payload)
+            kind in 1..23 -> {
+                if (inFu) {
+                    drop()
+                    return
+                }
+                ensureCapacity(4 + payload.size)
+                writeStartCode()
+                System.arraycopy(payload, 0, unitBuf, unitLen, payload.size)
+                unitLen += payload.size
+                nalCount++
+                if (kind == 5) unitHasIdr = true
+            }
             kind == 24 -> { // STAP-A
+                if (inFu) {
+                    drop()
+                    return
+                }
                 var offset = 1
                 if (offset == payload.size) {
                     drop()
@@ -348,7 +410,12 @@ class H264Depacketizer {
                         drop()
                         return
                     }
-                    nals.add(payload.copyOfRange(offset, offset + size))
+                    ensureCapacity(4 + size)
+                    writeStartCode()
+                    System.arraycopy(payload, offset, unitBuf, unitLen, size)
+                    unitLen += size
+                    nalCount++
+                    if ((payload[offset].toInt() and 0x1F) == 5) unitHasIdr = true
                     offset += size
                 }
             }
@@ -357,21 +424,29 @@ class H264Depacketizer {
                 val start = (b1 and 0x80) != 0
                 val end = (b1 and 0x40) != 0
                 if (start) {
-                    fu = ByteArrayOutputStream().apply {
-                        write((b0 and 0xE0) or (b1 and 0x1F))
-                    }
+                    if (inFu) unitLen = fuStartPos
+                    fuStartPos = unitLen
+                    val nalHeader = (b0 and 0xE0) or (b1 and 0x1F)
+                    fuIsIdr = (nalHeader and 0x1F) == 5
+                    ensureCapacity(5 + (payload.size - 2))
+                    writeStartCode()
+                    unitBuf[unitLen++] = nalHeader.toByte()
+                    inFu = true
                 }
-                val curFu = fu
-                if (curFu == null) {
+                if (!inFu) {
                     drop()
                     return
                 }
-                if (payload.size > 2) {
-                    curFu.write(payload, 2, payload.size - 2)
+                val fragLen = payload.size - 2
+                if (fragLen > 0) {
+                    ensureCapacity(fragLen)
+                    System.arraycopy(payload, 2, unitBuf, unitLen, fragLen)
+                    unitLen += fragLen
                 }
                 if (end) {
-                    nals.add(curFu.toByteArray())
-                    fu = null
+                    inFu = false
+                    nalCount++
+                    if (fuIsIdr) unitHasIdr = true
                 }
             }
         }

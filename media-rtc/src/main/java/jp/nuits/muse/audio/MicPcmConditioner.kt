@@ -6,7 +6,6 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 /**
  * Streaming microphone PCM16LE conditioner: an optional first-order high-pass filter (default 80 Hz,
@@ -48,6 +47,30 @@ class MicPcmConditioner(
         private const val AUTO_RECOVERY_TAU_SEC = 0.12
         private const val SOFT_KNEE_AMPLITUDE = 26214.0 // ~80% full scale (-1.94 dBFS)
         private const val SOFT_HEADROOM = 32767.0 - SOFT_KNEE_AMPLITUDE
+        private const val INV_SOFT_HEADROOM = 1.0 / SOFT_HEADROOM
+
+        // C-infinity rational Padé [5/5] + range-reduction tanh for x >= 0 (max error < 1e-7 vs libm tanh,
+        // i.e. < 0.0007 LSB on 16-bit PCM after scaling by SOFT_HEADROOM = 6553).
+        private fun fastTanhPositive(x: Double): Double {
+            if (x >= 9.0) return 1.0
+            if (x <= 1.0) {
+                val x2 = x * x
+                return (x * (945.0 + x2 * (105.0 + x2))) / (945.0 + x2 * (420.0 + x2 * 15.0))
+            }
+            if (x <= 4.0) {
+                val u = x * 0.25
+                val u2 = u * u
+                var t = (u * (945.0 + u2 * (105.0 + u2))) / (945.0 + u2 * (420.0 + u2 * 15.0))
+                t = (2.0 * t) / (1.0 + t * t)
+                return (2.0 * t) / (1.0 + t * t)
+            }
+            val u = x * 0.125
+            val u2 = u * u
+            var t = (u * (945.0 + u2 * (105.0 + u2))) / (945.0 + u2 * (420.0 + u2 * 15.0))
+            t = (2.0 * t) / (1.0 + t * t)
+            t = (2.0 * t) / (1.0 + t * t)
+            return (2.0 * t) / (1.0 + t * t)
+        }
 
         internal fun validateGainDb(db: Double) {
             require(db.isFinite() && db in MIN_GAIN_DB..MAX_GAIN_DB) {
@@ -185,9 +208,55 @@ class MicPcmConditioner(
         if (hpfAlpha == 0.0 && scale == 1.0 && !useAutoGain) return
 
         val useHpf = hpfAlpha > 0.0
+        val alpha = hpfAlpha
         var prevX = x1
         var prevY = y1
         var init = initialized
+
+        if (!useAutoGain) {
+            val needSoftLimit = scale > 1.0
+            var idx = 0
+            while (idx < length) {
+                val lo = pcmLe[idx].toInt() and 0xff
+                val hi = pcmLe[idx + 1].toInt() shl 8
+                val sample = (lo or hi).toShort().toDouble()
+
+                val filtered = if (!useHpf) {
+                    sample
+                } else if (!init) {
+                    init = true
+                    prevX = sample
+                    prevY = 0.0
+                    0.0
+                } else {
+                    val y = alpha * (prevY + sample - prevX)
+                    prevX = sample
+                    prevY = y
+                    y
+                }
+
+                val scaled = filtered * scale
+                val outSample = if (needSoftLimit && abs(scaled) > SOFT_KNEE_AMPLITUDE) {
+                    val excess = abs(scaled) - SOFT_KNEE_AMPLITUDE
+                    val limited = SOFT_KNEE_AMPLITUDE + SOFT_HEADROOM * fastTanhPositive(excess * INV_SOFT_HEADROOM)
+                    val signed = if (scaled < 0.0) -limited else limited
+                    round(signed).toInt().coerceIn(-32768, 32767)
+                } else {
+                    round(scaled).toInt().coerceIn(-32768, 32767)
+                }
+
+                pcmLe[idx] = (outSample and 0xff).toByte()
+                pcmLe[idx + 1] = ((outSample ushr 8) and 0xff).toByte()
+                idx += 2
+            }
+            if (useHpf) {
+                initialized = init
+                x1 = prevX
+                y1 = prevY
+            }
+            return
+        }
+
         var autoScale = liveAutoScale
         var desiredAuto = targetAutoScale
         var wCount = winCount
@@ -213,70 +282,66 @@ class MicPcmConditioner(
                 prevY = 0.0
                 0.0
             } else {
-                val y = hpfAlpha * (prevY + sample - prevX)
+                val y = alpha * (prevY + sample - prevX)
                 prevX = sample
                 prevY = y
                 y
             }
 
-            if (useAutoGain) {
-                if (sample != prevRaw) {
-                    wTrans++
-                    prevRaw = sample
-                }
-                autoScale += autoSmoothPerSample * (desiredAuto - autoScale)
-                val absManual = abs(filtered) * scale
-                if (absManual * autoScale > SOFT_KNEE_AMPLITUDE) {
-                    autoScale = maxOf(1.0, SOFT_KNEE_AMPLITUDE / absManual)
-                }
-                wSumSq += filtered * filtered
-                if (++wCount >= windowSamples) {
-                    val rms = sqrt(wSumSq / wCount)
-                    val active = wTrans >= minActiveTransitions
-                    wCount = 0
-                    wSumSq = 0.0
-                    wTrans = 0
-                    if (active && rms >= DIGITAL_SILENCE_RMS) {
-                        if (!noiseInitialized) {
-                            noiseInitialized = true
-                            noiseFloorRms = minOf(rms, TARGET_NOISE_CEILING_RMS)
+            if (sample != prevRaw) {
+                wTrans++
+                prevRaw = sample
+            }
+            autoScale += autoSmoothPerSample * (desiredAuto - autoScale)
+            val manual = filtered * scale
+            val absManual = abs(manual)
+            if (absManual * autoScale > SOFT_KNEE_AMPLITUDE) {
+                autoScale = maxOf(1.0, SOFT_KNEE_AMPLITUDE / absManual)
+            }
+            wSumSq += filtered * filtered
+            if (++wCount >= windowSamples) {
+                val rms = sqrt(wSumSq / wCount)
+                val active = wTrans >= minActiveTransitions
+                wCount = 0
+                wSumSq = 0.0
+                wTrans = 0
+                if (active && rms >= DIGITAL_SILENCE_RMS) {
+                    if (!noiseInitialized) {
+                        noiseInitialized = true
+                        noiseFloorRms = minOf(rms, TARGET_NOISE_CEILING_RMS)
+                        sHold = 0
+                    } else if (rms < noiseFloorRms) {
+                        noiseFloorRms += NOISE_DOWN_ALPHA * (rms - noiseFloorRms)
+                        sHold = 0
+                    } else {
+                        val upFactor = if (rms <= noiseFloorRms * SPEECH_GATE_RATIO) {
                             sHold = 0
-                        } else if (rms < noiseFloorRms) {
-                            noiseFloorRms += NOISE_DOWN_ALPHA * (rms - noiseFloorRms)
-                            sHold = 0
+                            NOISE_UP_AMBIENT_FACTOR
+                        } else if (++sHold <= MAX_SPEECH_HOLD_WINDOWS) {
+                            NOISE_UP_SPEECH_FACTOR
                         } else {
-                            val upFactor = if (rms <= noiseFloorRms * SPEECH_GATE_RATIO) {
-                                sHold = 0
-                                NOISE_UP_AMBIENT_FACTOR
-                            } else if (++sHold <= MAX_SPEECH_HOLD_WINDOWS) {
-                                NOISE_UP_SPEECH_FACTOR
-                            } else {
-                                NOISE_UP_AMBIENT_FACTOR
-                            }
-                            noiseFloorRms = minOf(rms, noiseFloorRms * upFactor)
+                            NOISE_UP_AMBIENT_FACTOR
                         }
-                        val effectiveNoise = maxOf(noiseFloorRms * scale, 1e-6)
-                        desiredAuto = (TARGET_NOISE_CEILING_RMS / effectiveNoise).coerceIn(1.0, maxAutoScale)
+                        noiseFloorRms = minOf(rms, noiseFloorRms * upFactor)
                     }
+                    val effectiveNoise = maxOf(noiseFloorRms * scale, 1e-6)
+                    desiredAuto = (TARGET_NOISE_CEILING_RMS / effectiveNoise).coerceIn(1.0, maxAutoScale)
                 }
             }
 
-            val effectiveScale = if (useAutoGain) scale * autoScale else scale
-            val scaled = filtered * effectiveScale
+            val effectiveScale = scale * autoScale
+            val scaled = manual * autoScale
             val outSample = if (effectiveScale > 1.0 && abs(scaled) > SOFT_KNEE_AMPLITUDE) {
                 val excess = abs(scaled) - SOFT_KNEE_AMPLITUDE
-                val limited = SOFT_KNEE_AMPLITUDE + SOFT_HEADROOM * tanh(excess / SOFT_HEADROOM)
+                val limited = SOFT_KNEE_AMPLITUDE + SOFT_HEADROOM * fastTanhPositive(excess * INV_SOFT_HEADROOM)
                 val signed = if (scaled < 0.0) -limited else limited
                 round(signed).toInt().coerceIn(-32768, 32767)
             } else {
                 round(scaled).toInt().coerceIn(-32768, 32767)
             }
-            if (useAutoGain) {
-                val manual = filtered * scale
-                frameManualSumSq += manual * manual
-                val outDouble = outSample.toDouble()
-                frameOutSumSq += outDouble * outDouble
-            }
+            frameManualSumSq += manual * manual
+            val outDouble = outSample.toDouble()
+            frameOutSumSq += outDouble * outDouble
 
             pcmLe[idx] = (outSample and 0xff).toByte()
             pcmLe[idx + 1] = ((outSample ushr 8) and 0xff).toByte()
@@ -288,20 +353,18 @@ class MicPcmConditioner(
             x1 = prevX
             y1 = prevY
         }
-        if (useAutoGain) {
-            liveAutoScale = autoScale
-            targetAutoScale = desiredAuto
-            publishedAutoScale = autoScale
-            publishedLastFrameAutoScale = if (frameManualSumSq > 0.0) {
-                maxOf(1.0, sqrt(frameOutSumSq / frameManualSumSq))
-            } else {
-                autoScale
-            }
-            winCount = wCount
-            winSumSq = wSumSq
-            winTransitions = wTrans
-            speechHoldWindows = sHold
-            lastRawSample = prevRaw
+        liveAutoScale = autoScale
+        targetAutoScale = desiredAuto
+        publishedAutoScale = autoScale
+        publishedLastFrameAutoScale = if (frameManualSumSq > 0.0) {
+            maxOf(1.0, sqrt(frameOutSumSq / frameManualSumSq))
+        } else {
+            autoScale
         }
+        winCount = wCount
+        winSumSq = wSumSq
+        winTransitions = wTrans
+        speechHoldWindows = sHold
+        lastRawSample = prevRaw
     }
 }

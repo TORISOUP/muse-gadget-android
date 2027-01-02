@@ -71,10 +71,15 @@ class Pcm16To24 {
         val produced = count + evenCount
         val bytes = ByteArray(produced * 2)
         val hist = history
+        val p0Taps = PHASE0_TAPS
+        val p1Taps = PHASE1_TAPS
+        val p2Taps = PHASE2_TAPS
         var inPos = 0
         var outPos = 0
         var idx = inTotal
-        repeat(count) {
+        var remaining = count
+        // Cold-start scalar path until history is primed and idx is even.
+        while (remaining > 0 && (idx < 96L || (idx and 1L) != 0L)) {
             val lo = pcm16kLe[inPos].toInt() and 0xFF
             val hi = pcm16kLe[inPos + 1].toInt() shl 8
             inPos += 2
@@ -83,19 +88,79 @@ class Pcm16To24 {
             hist[slot] = sample
             hist[slot + HISTORY] = sample
             if ((idx and 1L) == 0L) {
-                val s0 = dot(PHASE0_TAPS, idx - 96L).toInt()
+                val s0 = dot(p0Taps, idx - 96L).toInt()
                 bytes[outPos] = (s0 and 0xFF).toByte()
                 bytes[outPos + 1] = ((s0 ushr 8) and 0xFF).toByte()
-                val s1 = dot(PHASE1_TAPS, idx - 95L).toInt()
+                val s1 = dot(p1Taps, idx - 95L).toInt()
                 bytes[outPos + 2] = (s1 and 0xFF).toByte()
                 bytes[outPos + 3] = ((s1 ushr 8) and 0xFF).toByte()
                 outPos += 4
             } else {
-                val s2 = dot(PHASE2_TAPS, idx - 95L).toInt()
+                val s2 = dot(p2Taps, idx - 95L).toInt()
                 bytes[outPos] = (s2 and 0xFF).toByte()
                 bytes[outPos + 1] = ((s2 ushr 8) and 0xFF).toByte()
                 outPos += 2
             }
+            idx++
+            remaining--
+        }
+        // Steady-state fused 2-in -> 3-out pass: computes phases 0, 1, 2 in one sweep over the
+        // mirrored history ring (3 independent FMA chains, 3x fewer history loads, bit-exact order).
+        while (remaining >= 2) {
+            val sample0 = ((pcm16kLe[inPos].toInt() and 0xFF) or (pcm16kLe[inPos + 1].toInt() shl 8)).toShort().toDouble()
+            val sample1 = ((pcm16kLe[inPos + 2].toInt() and 0xFF) or (pcm16kLe[inPos + 3].toInt() shl 8)).toShort().toDouble()
+            inPos += 4
+            val slot0 = (idx and HISTORY_MASK.toLong()).toInt()
+            val slot1 = (slot0 + 1) and HISTORY_MASK
+            hist[slot0] = sample0
+            hist[slot0 + HISTORY] = sample0
+            hist[slot1] = sample1
+            hist[slot1 + HISTORY] = sample1
+
+            // Base index for idx - 95 (PHASE0[1..95] and PHASE1[0..95] start here; PHASE2[0..95] starts at h + 1).
+            val h = (slot0 - 95) and HISTORY_MASK
+            var acc0 = 0.0 // PHASE0_TAPS[0] and PHASE0_TAPS[96] are exact 0.0 (Hann endpoints).
+            var acc1 = 0.0
+            var acc2 = 0.0
+            var prev = hist[h]
+            var k = 0
+            while (k < 95) {
+                val next = hist[h + k + 1]
+                acc0 += p0Taps[k + 1] * prev
+                acc1 += p1Taps[k] * prev
+                acc2 += p2Taps[k] * next
+                prev = next
+                k++
+            }
+            acc1 += p1Taps[95] * prev
+            acc2 += p2Taps[95] * hist[h + 96]
+
+            val s0 = round(acc0).toInt().coerceIn(-32768, 32767)
+            val s1 = round(acc1).toInt().coerceIn(-32768, 32767)
+            val s2 = round(acc2).toInt().coerceIn(-32768, 32767)
+            bytes[outPos] = (s0 and 0xFF).toByte()
+            bytes[outPos + 1] = ((s0 ushr 8) and 0xFF).toByte()
+            bytes[outPos + 2] = (s1 and 0xFF).toByte()
+            bytes[outPos + 3] = ((s1 ushr 8) and 0xFF).toByte()
+            bytes[outPos + 4] = (s2 and 0xFF).toByte()
+            bytes[outPos + 5] = ((s2 ushr 8) and 0xFF).toByte()
+            outPos += 6
+            idx += 2
+            remaining -= 2
+        }
+        if (remaining == 1) {
+            val lo = pcm16kLe[inPos].toInt() and 0xFF
+            val hi = pcm16kLe[inPos + 1].toInt() shl 8
+            val sample = (lo or hi).toShort().toDouble()
+            val slot = (idx and HISTORY_MASK.toLong()).toInt()
+            hist[slot] = sample
+            hist[slot + HISTORY] = sample
+            val s0 = dot(p0Taps, idx - 96L).toInt()
+            bytes[outPos] = (s0 and 0xFF).toByte()
+            bytes[outPos + 1] = ((s0 ushr 8) and 0xFF).toByte()
+            val s1 = dot(p1Taps, idx - 95L).toInt()
+            bytes[outPos + 2] = (s1 and 0xFF).toByte()
+            bytes[outPos + 3] = ((s1 ushr 8) and 0xFF).toByte()
             idx++
         }
         inTotal = idx

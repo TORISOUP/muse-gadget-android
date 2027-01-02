@@ -21,21 +21,34 @@
 #endif
 
 #define WW_RESAMPLE24_TAPS 191
+#define WW_RESAMPLE24_RING 256
+#define WW_RESAMPLE24_MASK (WW_RESAMPLE24_RING - 1)
 
 typedef struct muse_ww_resampler24 {
     double taps[2][WW_RESAMPLE24_TAPS];
-    int16_t history[WW_RESAMPLE24_TAPS]; /* newest at history[head] */
+    double history[WW_RESAMPLE24_RING * 2]; /* mirrored ring; newest at history[head] */
     int head;
-    long long input_index;
-    long long output_index;
+    int phase; /* 0: emit phase 0, 1: emit phase 1, 2: skip */
 } muse_ww_resampler24_t;
 
 static inline void muse_ww_resampler24_reset(muse_ww_resampler24_t *r) {
     if (r == NULL) return;
     memset(r->history, 0, sizeof(r->history));
     r->head = 0;
-    r->input_index = -1;
-    r->output_index = 0;
+    r->phase = 0;
+}
+
+static inline int16_t muse_ww_r24_round_clamp(double acc) {
+    if (acc >= 32767.0) return 32767;
+    if (acc <= -32768.0) return -32768;
+#if defined(__aarch64__)
+    return (int16_t)(int)__builtin_rint(acc);
+#else
+    /* Exact IEEE-754 round-to-nearest-even without a libc nearbyint call. */
+    const double magic = 4503599627370496.0; /* 2^52 */
+    const double v = acc >= 0.0 ? (acc + magic) - magic : (acc - magic) + magic;
+    return (int16_t)(int)v;
+#endif
 }
 
 static inline muse_ww_resampler24_t *muse_ww_resampler24_create(void) {
@@ -80,21 +93,80 @@ static inline size_t muse_ww_resampler24_feed(
     int16_t *out
 ) {
     size_t written = 0;
-    for (size_t i = 0; i < n; i++) {
-        r->input_index++;
-        r->head = (r->head + WW_RESAMPLE24_TAPS - 1) % WW_RESAMPLE24_TAPS;
-        r->history[r->head] = in[i];
-        if (r->input_index != r->output_index * 3 / 2) {
-            continue;
+    size_t i = 0;
+    int head = r->head;
+    int phase = r->phase;
+    double *const hist = r->history;
+    const double *const t0 = r->taps[0];
+    const double *const t1 = r->taps[1];
+
+    /* Align to phase == 0 before entering the 6-in -> 4-out batched steady-state loop. */
+    while (i < n && phase != 0) {
+        head = (head - 1) & WW_RESAMPLE24_MASK;
+        const double s = (double)in[i++];
+        hist[head] = s;
+        hist[head + WW_RESAMPLE24_RING] = s;
+        if (phase == 1) {
+            const double *const h = hist + head;
+            double acc = 0.0;
+            for (int k = 0; k < WW_RESAMPLE24_TAPS; k++) acc += h[k] * t1[k];
+            out[written++] = muse_ww_r24_round_clamp(acc);
+            phase = 2;
+        } else {
+            phase = 0;
         }
-        const double *taps = r->taps[r->output_index % 2];
-        double acc = 0.0;
-        for (int k = 0, j = r->head; k < WW_RESAMPLE24_TAPS; k++, j = j + 1 == WW_RESAMPLE24_TAPS ? 0 : j + 1) {
-            acc += (double)r->history[j] * taps[k];
-        }
-        const double v = nearbyint(acc);
-        out[written++] = (int16_t)(v > 32767.0 ? 32767 : v < -32768.0 ? -32768 : (int)v);
-        r->output_index++;
     }
+
+    /* 6-in -> 4-out batched loop: shares tap loads and runs 4 independent FMA chains in exact order. */
+    while (i + 6 <= n) {
+        const int h0 = (head - 1) & WW_RESAMPLE24_MASK;
+        const int h1 = (head - 2) & WW_RESAMPLE24_MASK;
+        const int h2 = (head - 4) & WW_RESAMPLE24_MASK;
+        const int h3 = (head - 5) & WW_RESAMPLE24_MASK;
+        for (int s = 0; s < 6; s++) {
+            head = (head - 1) & WW_RESAMPLE24_MASK;
+            const double v = (double)in[i++];
+            hist[head] = v;
+            hist[head + WW_RESAMPLE24_RING] = v;
+        }
+        const double *const p0 = hist + h0;
+        const double *const p1 = hist + h1;
+        const double *const p2 = hist + h2;
+        const double *const p3 = hist + h3;
+        double acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+        for (int k = 0; k < WW_RESAMPLE24_TAPS; k++) {
+            const double c0 = t0[k];
+            const double c1 = t1[k];
+            acc0 += p0[k] * c0;
+            acc1 += p1[k] * c1;
+            acc2 += p2[k] * c0;
+            acc3 += p3[k] * c1;
+        }
+        out[written] = muse_ww_r24_round_clamp(acc0);
+        out[written + 1] = muse_ww_r24_round_clamp(acc1);
+        out[written + 2] = muse_ww_r24_round_clamp(acc2);
+        out[written + 3] = muse_ww_r24_round_clamp(acc3);
+        written += 4;
+    }
+
+    while (i < n) {
+        head = (head - 1) & WW_RESAMPLE24_MASK;
+        const double s = (double)in[i++];
+        hist[head] = s;
+        hist[head + WW_RESAMPLE24_RING] = s;
+        if (phase != 2) {
+            const double *const taps = r->taps[phase];
+            const double *const h = hist + head;
+            double acc = 0.0;
+            for (int k = 0; k < WW_RESAMPLE24_TAPS; k++) acc += h[k] * taps[k];
+            out[written++] = muse_ww_r24_round_clamp(acc);
+            phase++;
+        } else {
+            phase = 0;
+        }
+    }
+
+    r->head = head;
+    r->phase = phase;
     return written;
 }
