@@ -596,52 +596,98 @@ class SrtpSession(keySalt: ByteArray) {
         }
     }
 
-    /** Caller must hold [SrtpSession.lock] when invoking [cryptCtr] or [tag]. */
+    /** Caller must hold [SrtpSession.lock] when invoking [cryptCtrInto] or [computeTag]. */
     private class DerivedKeys(masterKey: ByteArray, masterSalt: ByteArray, baseLabel: Int) {
         val enc: ByteArray = deriveKey(masterKey, masterSalt, baseLabel, 16)
         val auth: ByteArray = deriveKey(masterKey, masterSalt, baseLabel + 1, 20)
-        val salt: BigInteger = BigInteger(1, deriveKey(masterKey, masterSalt, baseLabel + 2, 14))
+        private val saltBytes: ByteArray = deriveKey(masterKey, masterSalt, baseLabel + 2, 14)
         private val encKeySpec = SecretKeySpec(enc, "AES")
         private val ctrCipher = Cipher.getInstance("AES/CTR/NoPadding")
         private val hmac = Mac.getInstance("HmacSHA1").apply {
             init(SecretKeySpec(auth, "HmacSHA1"))
         }
+        private val ivBuf = ByteArray(16)
+        private val rocBuf = ByteArray(4)
+        private val macBuf = ByteArray(20)
 
-        fun iv(ssrc: Long, index: Long): BigInteger {
-            val ssrcPart = BigInteger.valueOf(ssrc and 0xFFFFFFFFL).shiftLeft(64)
-            val idxPart = BigInteger.valueOf(index).shiftLeft(16)
-            return salt.shiftLeft(16).xor(ssrcPart).xor(idxPart).and(MASK_128)
+        private fun fillIv(ssrc: Long, index: Long) {
+            val s = saltBytes
+            val iv = ivBuf
+            iv[0] = s[0]
+            iv[1] = s[1]
+            iv[2] = s[2]
+            iv[3] = s[3]
+            iv[4] = (s[4].toInt() xor ((ssrc ushr 24).toInt() and 0xFF)).toByte()
+            iv[5] = (s[5].toInt() xor ((ssrc ushr 16).toInt() and 0xFF)).toByte()
+            iv[6] = (s[6].toInt() xor ((ssrc ushr 8).toInt() and 0xFF)).toByte()
+            iv[7] = (s[7].toInt() xor (ssrc.toInt() and 0xFF)).toByte()
+            iv[8] = (s[8].toInt() xor ((index ushr 40).toInt() and 0xFF)).toByte()
+            iv[9] = (s[9].toInt() xor ((index ushr 32).toInt() and 0xFF)).toByte()
+            iv[10] = (s[10].toInt() xor ((index ushr 24).toInt() and 0xFF)).toByte()
+            iv[11] = (s[11].toInt() xor ((index ushr 16).toInt() and 0xFF)).toByte()
+            iv[12] = (s[12].toInt() xor ((index ushr 8).toInt() and 0xFF)).toByte()
+            iv[13] = (s[13].toInt() xor (index.toInt() and 0xFF)).toByte()
+            iv[14] = 0
+            iv[15] = 0
         }
 
-        fun cryptCtr(ivValue: BigInteger, data: ByteArray, offset: Int, length: Int): ByteArray {
-            if (length <= 0) return ByteArray(0)
-            ctrCipher.init(Cipher.ENCRYPT_MODE, encKeySpec, IvParameterSpec(toFixedUnsigned(ivValue, 16)))
-            return ctrCipher.doFinal(data, offset, length)
+        fun cryptCtrInto(
+            ssrc: Long,
+            index: Long,
+            src: ByteArray,
+            srcOffset: Int,
+            length: Int,
+            dst: ByteArray,
+            dstOffset: Int,
+        ) {
+            if (length <= 0) return
+            fillIv(ssrc, index)
+            ctrCipher.init(Cipher.ENCRYPT_MODE, encKeySpec, IvParameterSpec(ivBuf))
+            ctrCipher.doFinal(src, srcOffset, length, dst, dstOffset)
         }
 
-        fun tag(data: ByteArray, rocBytes: ByteArray? = null): ByteArray {
+        fun computeTag(data: ByteArray, dataLen: Int, roc: Long? = null): ByteArray {
             hmac.reset()
-            hmac.update(data)
-            if (rocBytes != null) hmac.update(rocBytes)
-            return hmac.doFinal().copyOfRange(0, TAG_LEN)
+            hmac.update(data, 0, dataLen)
+            if (roc != null) {
+                rocBuf[0] = (roc ushr 24).toByte()
+                rocBuf[1] = (roc ushr 16).toByte()
+                rocBuf[2] = (roc ushr 8).toByte()
+                rocBuf[3] = roc.toByte()
+                hmac.update(rocBuf, 0, 4)
+            }
+            hmac.doFinal(macBuf, 0)
+            return macBuf
+        }
+
+        fun verifyTag(data: ByteArray, dataLen: Int, tagOffset: Int, roc: Long? = null): Boolean {
+            val mac = computeTag(data, dataLen, roc)
+            var diff = 0
+            for (i in 0 until TAG_LEN) {
+                diff = diff or (mac[i].toInt() xor data[tagOffset + i].toInt())
+            }
+            return diff == 0
         }
     }
 
+    private class RocState(var roc: Long, var last: Int)
+
     private class ReplayWindow {
-        private var top: Long? = null
+        private var top: Long = 0L
+        private var initialized: Boolean = false
         private var seen: Long = 0L
 
         fun check(index: Long) {
-            val curTop = top
-            if (curTop == null) {
+            if (!initialized) {
                 top = index
                 seen = 1L
-            } else if (index > curTop) {
-                val shift = index - curTop
+                initialized = true
+            } else if (index > top) {
+                val shift = index - top
                 seen = if (shift < 64L) (seen shl shift.toInt()) or 1L else 1L
                 top = index
             } else {
-                val behind = curTop - index
+                val behind = top - index
                 if (behind >= 64L || ((seen ushr behind.toInt()) and 1L) != 0L) {
                     throw SrtpException("replayed or stale SRTP packet")
                 }
@@ -653,8 +699,8 @@ class SrtpSession(keySalt: ByteArray) {
     private val lock = Any()
     private val rtpKeys: DerivedKeys
     private val rtcpKeys: DerivedKeys
-    private val txRoc = HashMap<Long, Pair<Long, Int>>()
-    private val rxRoc = HashMap<Long, Pair<Long, Int>>()
+    private val txRoc = HashMap<Long, RocState>()
+    private val rxRoc = HashMap<Long, RocState>()
     private val txRtcpIndex = HashMap<Long, Long>()
     private val rxRtpWindow = HashMap<Long, ReplayWindow>()
     private val rxRtcpWindow = HashMap<Long, ReplayWindow>()
@@ -677,41 +723,52 @@ class SrtpSession(keySalt: ByteArray) {
     }
 
     private fun u32(buf: ByteArray, offset: Int): Long =
-        ByteBuffer.wrap(buf, offset, 4).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xFFFFFFFFL
+        (((buf[offset].toInt() and 0xFF) shl 24) or
+            ((buf[offset + 1].toInt() and 0xFF) shl 16) or
+            ((buf[offset + 2].toInt() and 0xFF) shl 8) or
+            (buf[offset + 3].toInt() and 0xFF)).toLong() and 0xFFFFFFFFL
 
     private fun u16(buf: ByteArray, offset: Int): Int =
-        ByteBuffer.wrap(buf, offset, 2).order(ByteOrder.BIG_ENDIAN).short.toInt() and 0xFFFF
-
-    private fun putU32(value: Long): ByteArray =
-        ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(value.toInt()).array()
+        ((buf[offset].toInt() and 0xFF) shl 8) or (buf[offset + 1].toInt() and 0xFF)
 
     fun protectRtp(packet: ByteArray): ByteArray = synchronized(lock) {
         val headerLen = rtpHeaderLen(packet)
         val ssrc = u32(packet, 8)
         val seq = u16(packet, 2)
-        val (prevRoc, last) = txRoc[ssrc] ?: (0L to seq)
-        var roc = prevRoc
-        if (seq < last && last - seq > 0x8000) {
-            roc = (roc + 1L) and 0xFFFFFFFFL
+        val state = txRoc[ssrc]
+        val roc: Long
+        if (state == null) {
+            roc = 0L
+            txRoc[ssrc] = RocState(0L, seq)
+        } else {
+            var nextRoc = state.roc
+            if (seq < state.last && state.last - seq > 0x8000) {
+                nextRoc = (nextRoc + 1L) and 0xFFFFFFFFL
+            }
+            state.roc = nextRoc
+            state.last = seq
+            roc = nextRoc
         }
-        txRoc[ssrc] = roc to seq
         val index = (roc shl 16) or seq.toLong()
-        val encPayload = rtpKeys.cryptCtr(rtpKeys.iv(ssrc, index), packet, headerLen, packet.size - headerLen)
-        val body = packet.copyOfRange(0, headerLen) + encPayload
-        val tag = rtpKeys.tag(body, putU32(roc))
-        body + tag
+        val bodyLen = packet.size
+        val out = ByteArray(bodyLen + TAG_LEN)
+        System.arraycopy(packet, 0, out, 0, headerLen)
+        rtpKeys.cryptCtrInto(ssrc, index, packet, headerLen, bodyLen - headerLen, out, headerLen)
+        val mac = rtpKeys.computeTag(out, bodyLen, roc)
+        System.arraycopy(mac, 0, out, bodyLen, TAG_LEN)
+        out
     }
 
     fun unprotectRtp(packet: ByteArray): ByteArray = synchronized(lock) {
         if (packet.size < 12 + TAG_LEN) throw SrtpException("short SRTP packet")
         val bodyLen = packet.size - TAG_LEN
-        val body = packet.copyOfRange(0, bodyLen)
-        val tag = packet.copyOfRange(bodyLen, packet.size)
-        val headerLen = rtpHeaderLen(body)
-        val ssrc = u32(body, 8)
-        val seq = u16(body, 2)
-        val hadEntry = rxRoc.containsKey(ssrc)
-        val (roc, last) = rxRoc[ssrc] ?: (0L to seq)
+        val headerLen = rtpHeaderLen(packet)
+        if (headerLen > bodyLen) throw SrtpException("short RTP header")
+        val ssrc = u32(packet, 8)
+        val seq = u16(packet, 2)
+        val state = rxRoc[ssrc]
+        val roc = state?.roc ?: 0L
+        val last = state?.last ?: seq
         var guess = roc
         if (last < 0x8000) {
             if (seq - last > 0x8000) {
@@ -720,17 +777,21 @@ class SrtpSession(keySalt: ByteArray) {
         } else if (last - 0x8000 > seq) {
             guess = (roc + 1L) and 0xFFFFFFFFL
         }
-        val expectedTag = rtpKeys.tag(body, putU32(guess))
-        if (!MessageDigest.isEqual(expectedTag, tag)) {
+        if (!rtpKeys.verifyTag(packet, bodyLen, bodyLen, guess)) {
             throw SrtpException("SRTP authentication failed")
         }
         val index = (guess shl 16) or seq.toLong()
         window(rxRtpWindow, ssrc).check(index)
-        if (!hadEntry || (guess == roc && seq > last) || guess == ((roc + 1L) and 0xFFFFFFFFL)) {
-            rxRoc[ssrc] = guess to seq
+        if (state == null) {
+            rxRoc[ssrc] = RocState(guess, seq)
+        } else if ((guess == roc && seq > last) || guess == ((roc + 1L) and 0xFFFFFFFFL)) {
+            state.roc = guess
+            state.last = seq
         }
-        val plain = rtpKeys.cryptCtr(rtpKeys.iv(ssrc, index), body, headerLen, body.size - headerLen)
-        body.copyOfRange(0, headerLen) + plain
+        val out = ByteArray(bodyLen)
+        System.arraycopy(packet, 0, out, 0, headerLen)
+        rtpKeys.cryptCtrInto(ssrc, index, packet, headerLen, bodyLen - headerLen, out, headerLen)
+        out
     }
 
     fun protectRtcp(packet: ByteArray): ByteArray = synchronized(lock) {
@@ -738,27 +799,38 @@ class SrtpSession(keySalt: ByteArray) {
         val ssrc = u32(packet, 4)
         val index = ((txRtcpIndex[ssrc] ?: 0L) + 1L) and 0x7FFFFFFFL
         txRtcpIndex[ssrc] = index
-        val encPayload = rtcpKeys.cryptCtr(rtcpKeys.iv(ssrc, index), packet, 8, packet.size - 8)
-        val body = packet.copyOfRange(0, 8) + encPayload + putU32(0x80000000L or index)
-        body + rtcpKeys.tag(body)
+        val bodyLen = packet.size
+        val authLen = bodyLen + 4
+        val out = ByteArray(authLen + TAG_LEN)
+        System.arraycopy(packet, 0, out, 0, 8)
+        rtcpKeys.cryptCtrInto(ssrc, index, packet, 8, bodyLen - 8, out, 8)
+        val eIdx = 0x80000000L or index
+        out[bodyLen] = (eIdx ushr 24).toByte()
+        out[bodyLen + 1] = (eIdx ushr 16).toByte()
+        out[bodyLen + 2] = (eIdx ushr 8).toByte()
+        out[bodyLen + 3] = eIdx.toByte()
+        val mac = rtcpKeys.computeTag(out, authLen)
+        System.arraycopy(mac, 0, out, authLen, TAG_LEN)
+        out
     }
 
     fun unprotectRtcp(packet: ByteArray): ByteArray = synchronized(lock) {
         if (packet.size < 8 + 4 + TAG_LEN) throw SrtpException("short SRTCP packet")
-        val bodyWithIdx = packet.copyOfRange(0, packet.size - TAG_LEN)
-        val tag = packet.copyOfRange(packet.size - TAG_LEN, packet.size)
-        if (!MessageDigest.isEqual(rtcpKeys.tag(bodyWithIdx), tag)) {
+        val authLen = packet.size - TAG_LEN
+        if (!rtcpKeys.verifyTag(packet, authLen, authLen)) {
             throw SrtpException("SRTCP authentication failed")
         }
-        val eIndex = u32(bodyWithIdx, bodyWithIdx.size - 4)
-        val body = bodyWithIdx.copyOfRange(0, bodyWithIdx.size - 4)
+        val bodyLen = authLen - 4
+        val eIndex = u32(packet, bodyLen)
         val index = eIndex and 0x7FFFFFFFL
-        val ssrc = u32(body, 4)
+        val ssrc = u32(packet, 4)
         window(rxRtcpWindow, ssrc).check(index)
         if ((eIndex and 0x80000000L) == 0L) {
-            return body
+            return packet.copyOfRange(0, bodyLen)
         }
-        val plain = rtcpKeys.cryptCtr(rtcpKeys.iv(ssrc, index), body, 8, body.size - 8)
-        body.copyOfRange(0, 8) + plain
+        val out = ByteArray(bodyLen)
+        System.arraycopy(packet, 0, out, 0, 8)
+        rtcpKeys.cryptCtrInto(ssrc, index, packet, 8, bodyLen - 8, out, 8)
+        out
     }
 }
