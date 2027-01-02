@@ -51,16 +51,24 @@ internal class MicInput(
         }
     }
 
-    class Frame(
+    class Frame internal constructor(
         val pcm: ByteArray,
         val rms: Int,
         val active: Boolean,
         val muted: Boolean,
         val capturedMs: Long,
-        val unboosted24k: DoubleArray,
+        private val rawPcm: ByteArray,
+        private val normalizedScale: Double,
+        private val sampleRateHz: Int,
+        private var cachedUnboosted24k: DoubleArray?,
         val quietSpeech: SpeechActivity.State?,
         val quietVoice: Boolean,
-    )
+    ) {
+        val unboosted24k: DoubleArray
+            get() = cachedUnboosted24k ?: SpeechActivity.unboosted24k(rawPcm, normalizedScale, sampleRateHz).also {
+                cachedUnboosted24k = it
+            }
+    }
 
     fun prepare(
         pcm: ByteArray,
@@ -69,12 +77,20 @@ internal class MicInput(
         autoGainScale: Double = 1.0,
         sampleRateHz: Int = RealtimeVoiceCall.SAMPLE_RATE,
     ): Frame {
-        val rms = RealtimeVoiceCall.pcmRms(pcm)
         val scale = SpeechActivity.normalizeScale(autoGainScale)
         val wakeThreshold = (WAKE_SPEECH_RMS * scale).roundToInt()
-        val unboosted = SpeechActivity.unboosted24k(pcm, scale, sampleRateHz)
         val needsQuiet = !eof && (quietBytes != null || scale > 1.0 && (threshold > 0 || trackIdleActivity))
-        val quiet = if (needsQuiet) quietSpeech.preview(unboosted) else null
+        val rms: Int
+        val unboosted: DoubleArray?
+        if (needsQuiet) {
+            val pair = SpeechActivity.rmsAndUnboosted24k(pcm, scale, sampleRateHz)
+            rms = pair.first
+            unboosted = pair.second
+        } else {
+            rms = RealtimeVoiceCall.pcmRms(pcm)
+            unboosted = null
+        }
+        val quiet = if (unboosted != null) quietSpeech.preview(unboosted) else null
         // Without automatic gain, keep the official 300 RMS rule alone.
         val quietVoice = scale > 1.0 && quiet?.speech == true
         val active = rms >= maxOf(wakeThreshold, threshold) || quietVoice && rms >= threshold
@@ -85,7 +101,10 @@ internal class MicInput(
             active = active,
             muted = muted,
             capturedMs = now,
-            unboosted24k = unboosted,
+            rawPcm = pcm,
+            normalizedScale = scale,
+            sampleRateHz = sampleRateHz,
+            cachedUnboosted24k = unboosted,
             quietSpeech = quiet,
             quietVoice = quietVoice,
         )

@@ -1,0 +1,690 @@
+{
+  "kokoro": {
+    "url": "https://huggingface.co/hexgrad/Kokoro-82M/resolve/f3ff3571791e39611d31c381e3a41a3af07b4987/",
+    "license": "Apache-2.0",
+    "credit": "hexgrad, Kokoro v1.0 (includes Koniwa tnc https://github.com/koniwa/koniwa CC BY 3.0 and SIWIS https://datashare.ed.ac.uk/handle/10283/2353 CC BY 4.0)",
+    "files": {
+      "README.md": {
+        "split": "license",
+        "sha256": "91dcabced89db6f109b8786642f50402d3ee87450e8189589b6f85520e7f4d78",
+        "smoke": true
+      },
+      "config.json": {
+        "split": "shared",
+        "sha256": "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f",
+        "smoke": true
+      },
+      "kokoro-v1_0.pth": {
+        "split": "shared",
+        "sha256": "496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4",
+        "smoke": true
+      },
+      "voices/af_alloy.pt": {
+        "split": "train",
+        "sha256": "6d877149dd8b348fbad12e5845b7e43d975390e9f3b68a811d1d86168bef5aa3"
+      },
+      "voices/af_aoede.pt": {
+        "split": "train",
+        "sha256": "c03bd1a4c3716c2d8eaa3d50022f62d5c31cfbd6e15933a00b17fefe13841cc4"
+      },
+      "voices/af_bella.pt": {
+        "split": "calibration",
+        "sha256": "8cb64e02fcc8de0327a8e13817e49c76c945ecf0052ceac97d3081480e8e48d6",
+        "smoke": true
+      },
+      "voices/af_heart.pt": {
+        "split": "train",
+        "sha256": "0ab5709b8ffab19bfd849cd11d98f75b60af7733253ad0d67b12382a102cb4ff",
+        "smoke": true
+      },
+      "voices/af_jessica.pt": {
+        "split": "train",
+        "sha256": "cdfdccb8cc975aa34ee6b89642963b0064237675de0e41a30ae64cc958dd4e87"
+      },
+      "voices/af_kore.pt": {
+        "split": "train",
+        "sha256": "8bfbc512321c3db49dff984ac675fa5ac7eaed5a96cc31104d3a9080e179d69d"
+      },
+      "voices/af_nicole.pt": {
+        "split": "train",
+        "sha256": "c5561808bcf5250fe8c5f5de32caf2d94f27e57e95befdb098c5c85991d4c5da"
+      },
+      "voices/af_nova.pt": {
+        "split": "train",
+        "sha256": "e0233676ddc21908c37a1f102f6b88a59e4e5c1bd764983616eb9eda629dbcd2"
+      },
+      "voices/af_river.pt": {
+        "split": "train",
+        "sha256": "e149459bd9c084416b74756b9bd3418256a8b839088abb07d463730c369dab8f"
+      },
+      "voices/af_sarah.pt": {
+        "split": "train",
+        "sha256": "49bd364ea3be9eb3e9685e8f9a15448c4883112a7c0ff7ab139fa4088b08cef9"
+      },
+      "voices/af_sky.pt": {
+        "split": "train",
+        "sha256": "c799548aed06e0cb0d655a85a01b48e7f10484d71663f9a3045a5b9362e8512c"
+      },
+      "voices/am_adam.pt": {
+        "split": "train",
+        "sha256": "ced7e284aba12472891be1da3ab34db84cc05cc02b5889535796dbf2d8b0cb34"
+      },
+      "voices/am_echo.pt": {
+        "split": "train",
+        "sha256": "8bcfdc852bc985fb45c396c561e571ffb9183930071f962f1b50df5c97b161e8"
+      },
+      "voices/am_eric.pt": {
+        "split": "train",
+        "sha256": "ada66f0eefff34ec921b1d7474d7ac8bec00cd863c170f1c534916e9b8212aae"
+      },
+      "voices/am_fenrir.pt": {
+        "split": "eval",
+        "sha256": "98e507eca1db08230ae3b6232d59c10aec9630022d19accac4f5d12fcec3c37a"
+      },
+      "voices/am_liam.pt": {
+        "split": "train",
+        "sha256": "c82550757ddb31308b97f30040dda8c2d609a9e2de6135848d0a948368138518"
+      },
+      "voices/am_michael.pt": {
+        "split": "eval",
+        "sha256": "9a443b79a4b22489a5b0ab7c651a0bcd1a30bef675c28333f06971abbd47bd37",
+        "smoke": true
+      },
+      "voices/am_onyx.pt": {
+        "split": "eval",
+        "sha256": "e8452be16cd0f6da7b4579eaf7b1e4506e92524882053d86d72b96b9a7fed584"
+      },
+      "voices/am_puck.pt": {
+        "split": "eval",
+        "sha256": "dd1d8973f4ce4b7d8ae407c77a435f485dabc052081b80ea75c4f30b84f36223"
+      },
+      "voices/am_santa.pt": {
+        "split": "train",
+        "sha256": "7f2f7582fa2b1f160e90aafe6d0b442a685e773608b6667e545d743b073e97a7"
+      },
+      "voices/bf_alice.pt": {
+        "split": "train",
+        "sha256": "d292651b6af6c0d81705c2580dcb4463fccc0ff7b8d618a471dbb4e45655b3f3"
+      },
+      "voices/bf_emma.pt": {
+        "split": "train",
+        "sha256": "d0a423deabf4a52b4f49318c51742c54e21bb89bbbe9a12141e7758ddb5da701"
+      },
+      "voices/bf_isabella.pt": {
+        "split": "train",
+        "sha256": "cdd4c37003805104d1d08fb1e05855c8fb2c68de24ca6e71f264a30aaa59eefd"
+      },
+      "voices/bf_lily.pt": {
+        "split": "train",
+        "sha256": "6e09c2e481e2d53004d7e5ae7d3a325369e130a6f45c35a6002de75084be9285"
+      },
+      "voices/bm_daniel.pt": {
+        "split": "train",
+        "sha256": "fc3fce4e9c12ed4dbc8fa9680cfe51ee190a96444ce7c3ad647549a30823fc5d"
+      },
+      "voices/bm_fable.pt": {
+        "split": "train",
+        "sha256": "d44935f3135257a9064df99f007fc1342ff1aa767552b4a4fa4c3b2e6e59079c"
+      },
+      "voices/bm_george.pt": {
+        "split": "train",
+        "sha256": "f1bc812213dc59774769e5c80004b13eeb79bd78130b11b2d7f934542dab811b",
+        "smoke": true
+      },
+      "voices/bm_lewis.pt": {
+        "split": "train",
+        "sha256": "b5204750dcba01029d2ac9cec17aec3b20a6d64073c579d694a23cb40effbd0e"
+      },
+      "voices/jf_alpha.pt": {
+        "split": "train",
+        "sha256": "1bf4c9dc69e45ee46183b071f4db766349aac5592acbcfeaf051018048a5d787",
+        "smoke": true
+      },
+      "voices/jf_gongitsune.pt": {
+        "split": "calibration",
+        "sha256": "1b171917f18f351e65f2bf9657700cd6bfec4e65589c297525b9cf3c20105770",
+        "smoke": true
+      },
+      "voices/jf_nezumi.pt": {
+        "split": "train",
+        "sha256": "d83f007a7f01783b77014561a7d493d327a0210e143440e91c9b697590d27661"
+      },
+      "voices/jf_tebukuro.pt": {
+        "split": "eval",
+        "sha256": "0d6917904438aec85f73a6fa1f7ac2be6481aae47c697834936930a91796c576",
+        "smoke": true
+      },
+      "voices/jm_kumo.pt": {
+        "split": "train",
+        "sha256": "98340afd68b1cee84fe0cd95528cfa6d4b39e416aa75a9df64049d52c8b55896",
+        "smoke": true
+      }
+    }
+  },
+  "piper": {
+    "url": "https://huggingface.co/rhasspy/piper-voices/resolve/b35e8d70c72a6e090b48d2886a80bce91d8a9593/",
+    "license": "MIT",
+    "credit": "Rhasspy Piper, en_US-libritts-high. LibriTTS, Zen et al. https://openslr.org/60/ (CC BY 4.0)",
+    "files": {
+      "README.md": {
+        "split": "license",
+        "sha256": "33e93643fce5180886300f9f0070eeeab8af148efb8e84361f8904def80fd9fb",
+        "smoke": true
+      },
+      "en/en_US/libritts/high/MODEL_CARD": {
+        "split": "license",
+        "sha256": "c478d826aae8a6332f69509271a56083b9ece014a993e16fc79cb94968106a5f",
+        "smoke": true,
+        "data_license": "CC BY 4.0"
+      },
+      "en/en_US/libritts/high/en_US-libritts-high.onnx": {
+        "split": "shared",
+        "sha256": "9127a559e11603f10b366d1a20ac7426826081dbc521de4c2420c57728d73f0f",
+        "smoke": true
+      },
+      "en/en_US/libritts/high/en_US-libritts-high.onnx.json": {
+        "split": "shared",
+        "sha256": "2efdc6d7f954588b8180132cbd9b8001933fdd00932c92bc92fd0d2028a9eb3d",
+        "smoke": true
+      },
+      "en/en_GB/alba/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "0190e1016a03c46c23f8e920f395a83fc82705ed1b49ba1ded185d7d8357dd6a",
+        "data_license": "https://creativecommons.org/licenses/by/4.0/"
+      },
+      "en/en_GB/alba/medium/en_GB-alba-medium.onnx": {
+        "split": "train",
+        "sha256": "1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7"
+      },
+      "en/en_GB/alba/medium/en_GB-alba-medium.onnx.json": {
+        "split": "train",
+        "sha256": "ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b"
+      },
+      "en/en_GB/cori/high/MODEL_CARD": {
+        "split": "license",
+        "sha256": "136e7bd168b6c35b4a5df01a0253297e5773b5775ceae0af5160f264aa58208f",
+        "data_license": "public domain"
+      },
+      "en/en_GB/cori/high/en_GB-cori-high.onnx": {
+        "split": "train",
+        "sha256": "470b4dd634c98f8a4850d7626ffc3dfc90774628eeef6605a6dd8f88f30a5903"
+      },
+      "en/en_GB/cori/high/en_GB-cori-high.onnx.json": {
+        "split": "train",
+        "sha256": "9e7fb5b5671612c22f3c81cbe46c1ae87b031a4632bcb509e499dad6f1e2adec"
+      },
+      "en/en_GB/cori/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "b1cdf93d1b0586941518677eb69c4ebd2db65573c57daeb7e45d3a658aae6cb8",
+        "data_license": "CC BY 4.0 (Hi-Fi Multi-Speaker English TTS Dataset, NVIDIA Corporation)"
+      },
+      "en/en_GB/cori/medium/en_GB-cori-medium.onnx": {
+        "split": "train",
+        "sha256": "2e0a55e140de672aa19b182602b407607bd2e6c35fc6020c0b1516053c02e995"
+      },
+      "en/en_GB/cori/medium/en_GB-cori-medium.onnx.json": {
+        "split": "train",
+        "sha256": "7204f5ead17759278419129290e51ebb414f09f7ac6cd0e567532592956bbbac"
+      },
+      "en/en_US/hifi_tts_92/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "62cafa98605100626d876aadcfd3dfa961cac263fa338b1fe17fe0989545e700",
+        "data_license": "CC BY 4.0 (Hi-Fi Multi-Speaker English TTS Dataset, NVIDIA Corporation)"
+      },
+      "en/en_US/hifi_tts_92/medium/en_US-hifi_tts_92-medium.onnx": {
+        "split": "train",
+        "sha256": "14d19c09e5b08c9416ef856fd669118f91813b0772714e3d989adbd70f05ff91"
+      },
+      "en/en_US/hifi_tts_92/medium/en_US-hifi_tts_92-medium.onnx.json": {
+        "split": "train",
+        "sha256": "e593b75cb2795f02e3094831754746d1a9a5abfeb1f05f948c8d1753874e288b"
+      },
+      "en/en_US/joe/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "4b319248135916e8f5433ce7a9fe5271026b05cb598bab05807b22cb17fd129b",
+        "data_license": "CC0"
+      },
+      "en/en_US/joe/medium/en_US-joe-medium.onnx": {
+        "split": "train",
+        "sha256": "abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2"
+      },
+      "en/en_US/joe/medium/en_US-joe-medium.onnx.json": {
+        "split": "train",
+        "sha256": "9b91a652090ffa8a49e36569afa9acc8ead2b3a22a950e8e6ca11914f3e85d56"
+      },
+      "en/en_US/john/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "a056da65cd70dcbda96fc3420fe8d3442dbf3c8b75f49cdf800a715b42e299d1",
+        "data_license": "public domain"
+      },
+      "en/en_US/john/medium/en_US-john-medium.onnx": {
+        "split": "train",
+        "sha256": "789c6c875726e627ddee93d51d8727859abe9c091c3d141591f4b83c2072e988"
+      },
+      "en/en_US/john/medium/en_US-john-medium.onnx.json": {
+        "split": "train",
+        "sha256": "af60f177b6b550f3d7a302720c0fb89e7f94a82b5dca464775ef63b1c69ba09a"
+      },
+      "en/en_US/kathleen/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "d3b55579642e55fede59e8ba0c5c6463d0ce09841fbffad4f657b77db8f11320",
+        "data_license": "CC0"
+      },
+      "en/en_US/kathleen/medium/en_US-kathleen-medium.onnx": {
+        "split": "train",
+        "sha256": "173115e17ff8efb7aa895a4957fb0bccf7c6d9048d82f8c5821902a68f959cc3"
+      },
+      "en/en_US/kathleen/medium/en_US-kathleen-medium.onnx.json": {
+        "split": "train",
+        "sha256": "9cb87b28715abfe6d73a70df52283fe29849950ecce74d2c36556db91d93c124"
+      },
+      "en/en_US/kristin/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "8c181b1d5f7d8152b914faab941fcbe6b8f0495e63e5189d6f27b8c68c8393fc",
+        "data_license": "public domain"
+      },
+      "en/en_US/kristin/medium/en_US-kristin-medium.onnx": {
+        "split": "train",
+        "sha256": "5849957f929cbf720c258f8458692d6103fff2f0e3d3b19c8259474bb06a18d4"
+      },
+      "en/en_US/kristin/medium/en_US-kristin-medium.onnx.json": {
+        "split": "train",
+        "sha256": "5681426d4aead22195de70531eeeeddb46493cfaffc5764b2ea3db73428b651c"
+      },
+      "en/en_US/ljspeech/high/MODEL_CARD": {
+        "split": "license",
+        "sha256": "289f7421072d689a3d91f6c632f486af46f9b8b04417536104a4ea667b8a394b",
+        "data_license": "public domain"
+      },
+      "en/en_US/ljspeech/high/en_US-ljspeech-high.onnx": {
+        "split": "train",
+        "sha256": "5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a"
+      },
+      "en/en_US/ljspeech/high/en_US-ljspeech-high.onnx.json": {
+        "split": "train",
+        "sha256": "7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14"
+      },
+      "en/en_US/ljspeech/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "fbee1529c89d36b3fe76d7e9f3f832dce17f44900a52d76a9bda735654766b4d",
+        "data_license": "public domain"
+      },
+      "en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx": {
+        "split": "train",
+        "sha256": "6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22"
+      },
+      "en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json": {
+        "split": "train",
+        "sha256": "141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860"
+      },
+      "en/en_US/mike/medium/MODEL_CARD": {
+        "split": "license",
+        "sha256": "ea592884aef014bdb262cd40f8dc1bbdfa34872de4c444b3c3a56c4cdaa8dcb2",
+        "data_license": "CC0"
+      },
+      "en/en_US/mike/medium/en_US-mike-medium.onnx": {
+        "split": "train",
+        "sha256": "6876866e3dfadc7f044bc5e4fbac16c47b5a1e79eaec04e3bb0c2c6e9da8a857"
+      },
+      "en/en_US/mike/medium/en_US-mike-medium.onnx.json": {
+        "split": "train",
+        "sha256": "8c6e040667a91624501e4b30c460ef389ad3c995164788c89dd9522151ecbc4c"
+      }
+    }
+  },
+  "fleurs": {
+    "url": "https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/",
+    "license": "CC-BY-4.0",
+    "credit": "FLEURS, Conneau et al. (2022), Google, Japanese and US English",
+    "files": {
+      "README.md": {
+        "split": "license",
+        "sha256": "688f79f2a5c731af3796e9f683eb02f9b3f09d040decd8c5625d0f37098e71c6",
+        "smoke": true
+      },
+      "data/ja_jp/audio/test.tar.gz": {
+        "split": "eval",
+        "sha256": "5de465fa7aaafc4e2c13aba44771550b8cd2dd29bb9b265daeb6d92ca8e0c136"
+      },
+      "data/ja_jp/audio/dev.tar.gz": {
+        "split": "train",
+        "sha256": "2547f19203e1272aeba99c2235326fea525d6cfb9348bafbea2c3a7929e8e441",
+        "smoke": true
+      },
+      "data/en_us/audio/test.tar.gz": {
+        "split": "eval",
+        "sha256": "d9c2e37b41aacd41bc283554a0a82b5476b36887049774ecb2819dcaaa55a356"
+      },
+      "data/en_us/audio/dev.tar.gz": {
+        "split": "train",
+        "sha256": "2658fda72f199e12676ecac9415094667a4e14e149b146e568ea00b2a2f0954c",
+        "smoke": true
+      },
+      "data/ja_jp/audio/train.tar.gz": {
+        "split": "train",
+        "sha256": "9a67e38bff0077e74dded7c7b735f7958f1d1d2075e330e62f95c9e18deb30a7"
+      },
+      "data/en_us/audio/train.tar.gz": {
+        "split": "train",
+        "sha256": "5f4491948c2bd29ac00f4b8afae2378f0a1dcdde4041b5cd284a80dff01fa9f5"
+      }
+    }
+  },
+  "librispeech_asr": {
+    "url": "https://huggingface.co/datasets/openslr/librispeech_asr/resolve/71cacbfb7e2354c4226d01e70d77d5fca3d04ba1/",
+    "license": "CC-BY-4.0",
+    "credit": "LibriSpeech, Panayotov et al. (2015), OpenSLR 12, train-clean-100, development and test sets",
+    "files": {
+      "README.md": {
+        "split": "license",
+        "sha256": "549fb1bc160952bec75d51d188632d80ac10ceec8519588fa85687565a7c6af0",
+        "smoke": true
+      },
+      "all/test.clean/0000.parquet": {
+        "split": "eval",
+        "sha256": "7113aa4c3cf963fb54697145719a7725f984c8836d1c494a554cbb9f1a017df0"
+      },
+      "all/test.other/0000.parquet": {
+        "split": "eval",
+        "sha256": "38e0c86a8104585c577badd707ca4331e20fa2c645f46180af0b7bcdecff9249"
+      },
+      "all/validation.clean/0000.parquet": {
+        "split": "eval",
+        "sha256": "c816e936fed8b83d5e3de28795bff1bcd3b46b3f1a5815bad4395d20186a9770"
+      },
+      "all/validation.other/0000.parquet": {
+        "split": "eval",
+        "sha256": "bcc1554c0d29e7e7f6902886ccdc089cc2cd3ce21b8396e62722bc7652cfcd06"
+      },
+      "all/train.clean.100/0000.parquet": {
+        "split": "train",
+        "sha256": "3098c6e44d1d49f8c62bd123775f1c492bda2cabd80f3ee70fe7800572371401"
+      },
+      "all/train.clean.100/0004.parquet": {
+        "split": "train",
+        "sha256": "89d08c9934fd32dc97147f3177392c1e734bb5d13c60c967523d0ba05397c5f6"
+      },
+      "all/train.clean.100/0008.parquet": {
+        "split": "train",
+        "sha256": "e41ba4f3ca0b0de4b83e343f9d6cf90418f7bb9c80ebf1a8e663d8f46e5f1c1e"
+      },
+      "all/train.clean.100/0012.parquet": {
+        "split": "calibration",
+        "sha256": "33b99d9a1e9ddcf411cad97379fb74d5e53c0a8b5846d6c2fe06fb1d87166bcf"
+      }
+    }
+  },
+  "mei": {
+    "url": "https://pypi.org/project/pyopenjtalk-plus/0.4.1.post11/",
+    "license": "CC-BY-3.0",
+    "credit": "HTS Voice Mei, MMDAgent Project Team, © 2009–2013 Nagoya Institute of Technology, Department of Computer Science",
+    "files": {
+      "LICENSE_mei_normal.htsvoice": {
+        "split": "license",
+        "sha256": "af8a05b6ce28e513658fdf0480f36dbf49cbe878d2571d97dd017e8052c71391",
+        "smoke": true
+      },
+      "mei_normal.htsvoice": {
+        "split": "eval",
+        "sha256": "f3be49a6838904a6c218790b64e07c3e83c1886e995dca284b413caab19184de",
+        "smoke": true
+      }
+    }
+  },
+  "ami": {
+    "url": "https://huggingface.co/datasets/edinburghcstr/ami/resolve/46f28f2503e2ec48f8867a84eef356c70476beab/",
+    "license": "CC-BY-4.0",
+    "credit": "AMI Meeting Corpus, AMI Consortium, single distant microphone (training and test sets)",
+    "files": {
+      "README.md": {
+        "split": "license",
+        "sha256": "49d294a41584f776f200844f3bfdaf7ac11bf8bcf9547fc975ff8ced44bf6c60"
+      },
+      "sdm/test-00000-of-00004.parquet": {
+        "split": "eval",
+        "sha256": "90eaf6b410dff4ab03a90af0ed6377c7e0947df55d08645382d4f5e36fd8a864"
+      },
+      "sdm/train-00000-of-00027.parquet": {
+        "split": "train",
+        "sha256": "049d32bfb1b948485eb5f522b8ab7a9dd8709bbc5b9e1740a23738b6d84539a5"
+      },
+      "sdm/train-00010-of-00027.parquet": {
+        "split": "train",
+        "sha256": "d621b54553580bfca51a65621c84813109d9c74663f65982a775282f889dd87b"
+      },
+      "sdm/train-00020-of-00027.parquet": {
+        "split": "calibration",
+        "sha256": "db458fca8a7ce8d6c984b4beefd32a75fa8fbfba0248ba1098c1e1a2b23f44ee"
+      }
+    }
+  },
+  "musan": {
+    "license": "Public-Domain",
+    "url": "https://huggingface.co/datasets/FluidInference/musan/resolve/3edcfdf89b56dbe6a395ff29f9c29489e03d1321/noise/free-sound/",
+    "credit": "MUSAN (Snyder, Chen & Povey, 2015), Free Sound background noise recordings",
+    "files": {
+      "LICENSE": {
+        "sha256": "2976652933421a46f0d2099811529973adc385113b21802cc7b5c764829a672d",
+        "split": "license"
+      },
+      "ANNOTATIONS": {
+        "sha256": "c068b7fa2aa5c10734731218b6582f4e395137e4142bb6f37c7634db86db769b",
+        "split": "license"
+      },
+      "noise-free-sound-0030.wav": {
+        "sha256": "ead234fde2621c274d6643d3b7db046609bf7ccaf22505e258cb2959601e4c8e",
+        "split": "train"
+      },
+      "noise-free-sound-0031.wav": {
+        "sha256": "c1ef7e24f73d15c31d49129d5d1c318b209908f2894941437ad8e8538b253bad",
+        "split": "train"
+      },
+      "noise-free-sound-0050.wav": {
+        "sha256": "8e84ad0d7a5a49a5f4b388100607175c68b73547e0ed76981c9297ef0a63864e",
+        "split": "train"
+      },
+      "noise-free-sound-0055.wav": {
+        "sha256": "6723384a044f6a393bb3b82dba038f92ec16c378359ecfd984ca652de7934217",
+        "split": "train"
+      },
+      "noise-free-sound-0059.wav": {
+        "sha256": "959d2fd42d643ff0ebef61ac45a4e1b674512c87a3676e3014b416fb9226a264",
+        "split": "train"
+      },
+      "noise-free-sound-0064.wav": {
+        "sha256": "a1189d0c56eba46059cc18041e6bbeed67b05a144bd229f7f099dd068decf1d6",
+        "split": "train"
+      },
+      "noise-free-sound-0086.wav": {
+        "sha256": "cad689668dd4ec9cf626ac4e7d2f71c1193b80d9cfe7265b36750ad9caee743f",
+        "split": "train"
+      },
+      "noise-free-sound-0110.wav": {
+        "sha256": "281342aded8784e3fba2353ff9a74f0c59824aae51d155c5268697360dbcb485",
+        "split": "train"
+      },
+      "noise-free-sound-0145.wav": {
+        "sha256": "26ef34e718c0f87bdec56b8d1cc9cf8624c8c87ad07eddfc86753f6b4162dba9",
+        "split": "train"
+      },
+      "noise-free-sound-0184.wav": {
+        "sha256": "0dbf22f9fe47112820bf783dc031a72f46772bb4fe7f170de4f493e6fc417295",
+        "split": "train"
+      },
+      "noise-free-sound-0230.wav": {
+        "sha256": "aece1ed77a64e5e3a60b86689b4e5f82a09c2dc90c8f86cfe02f83688572c5e6",
+        "split": "train"
+      },
+      "noise-free-sound-0231.wav": {
+        "sha256": "ab7dd2cd92ed230bb670a9b5a230d9ca8ba09eb00b49fbce17c4184a27e9e719",
+        "split": "train"
+      },
+      "noise-free-sound-0232.wav": {
+        "sha256": "be147d201bc97d3456ada4b08806ca6aa6b133fedb80d1b96f7e3aca2083a764",
+        "split": "train"
+      },
+      "noise-free-sound-0234.wav": {
+        "sha256": "17d3b415c3bdcbb99841a2e5e7fcaee4779b7c889ac3639cdc6f7da211d3cccf",
+        "split": "train"
+      },
+      "noise-free-sound-0248.wav": {
+        "sha256": "5a3fa748d29bd80ddf2aa032b982ae36152e50fa328cda9dbeec395e8e022dd8",
+        "split": "train"
+      },
+      "noise-free-sound-0263.wav": {
+        "sha256": "0b33714f961401a1c8206020e43776f093e1daede48f40d3d9c73ba16eb4c449",
+        "split": "train"
+      },
+      "noise-free-sound-0275.wav": {
+        "sha256": "fcd58e02920e3510221b7944c66a411cb5cabd6d79ec5614e9a7b0b2a9100656",
+        "split": "train"
+      },
+      "noise-free-sound-0280.wav": {
+        "sha256": "cc29178095c4fefe768490821d707d195182c54a5e310d62d97deb1dc136e09b",
+        "split": "train"
+      },
+      "noise-free-sound-0333.wav": {
+        "sha256": "8a21d51509d730fb9a034a625e5e1a581899581621c34208399b91cf00143c72",
+        "split": "train"
+      },
+      "noise-free-sound-0370.wav": {
+        "sha256": "7f4891d0e5e8ed20128eedab440dc41fd9c4af3f7b6b7b204abe04c36bcee379",
+        "split": "train"
+      },
+      "noise-free-sound-0371.wav": {
+        "sha256": "14c014907e0071c989729ac09c9d1362be4e33cb0491163e76aaee560884bf73",
+        "split": "train"
+      },
+      "noise-free-sound-0430.wav": {
+        "sha256": "eb6c911d0b668b70f3118d7d45e925dbc571c6b3acefa100a187c769e13ab621",
+        "split": "eval"
+      },
+      "noise-free-sound-0431.wav": {
+        "sha256": "f44ad5ce289e5e610b15bf896b59495522c6a3eb87b9f11e13d08e5942996f41",
+        "split": "eval"
+      },
+      "noise-free-sound-0441.wav": {
+        "sha256": "21cc1f2d18d0636e945b226a5a2141cfe1beb3ca40f8f5f5a54ac058a1a973d0",
+        "split": "eval"
+      },
+      "noise-free-sound-0489.wav": {
+        "sha256": "d69e85d07f9415a49d6c7c41e26aa250ecbb1208eebf3a31eafad1ac65c71079",
+        "split": "eval"
+      },
+      "noise-free-sound-0492.wav": {
+        "sha256": "dddaa96920820dec1dd8ae1643750e00ed54c403c8124f0ddb1daa746c280c9e",
+        "split": "eval"
+      },
+      "noise-free-sound-0667.wav": {
+        "sha256": "1a0d931ccdd4391cfff8e5708bcd9f4032c65d97500f4e35976c2ec3cc7356a6",
+        "split": "eval"
+      },
+      "noise-free-sound-0671.wav": {
+        "sha256": "64fb9e181108a931758c73f72751f29c7b949024e430226c7dd84a9cc314be3e",
+        "split": "eval"
+      },
+      "noise-free-sound-0758.wav": {
+        "sha256": "1870a55f0b8e6061444e2d5962ccfdcf0bef166ad43bab307879d61c312a8bc0",
+        "split": "eval"
+      },
+      "noise-free-sound-0780.wav": {
+        "sha256": "fd508435c4da5848bacfb303472ef96d628eff8a24df8d13105cd1848ff33347",
+        "split": "eval"
+      },
+      "noise-free-sound-0781.wav": {
+        "sha256": "375bfbc03d0a30687aca3a3dd3f4a705ee26269b5d3c3627fd0924fa41caf0b9",
+        "split": "eval"
+      },
+      "noise-free-sound-0824.wav": {
+        "sha256": "bf359661c220287d69021924cd4190e9cb939130999eb8a457abf1233144c49a",
+        "split": "eval"
+      },
+      "noise-free-sound-0840.wav": {
+        "sha256": "5f816c46d79351046e00cc04f8319dd6a7471e82df61cc592f31d7c424b4599a",
+        "split": "eval"
+      },
+      "noise-free-sound-0841.wav": {
+        "sha256": "9e5e4724a7f88eeab4f3c7ef27732a4a191a63af6eea98a028976d68a2a4665f",
+        "split": "eval"
+      }
+    }
+  },
+  "piano": {
+    "license": "CC0-1.0",
+    "url": "https://commons.wikimedia.org/w/index.php?title=File:Kimiko_Ishizaka_-_Bach_-_Well-Tempered_Clavier,_Book_1_-_01_Prelude_No._1_in_C_major,_BWV_846.ogg&oldid=642970982",
+    "credit": "J. S. Bach, Prelude in C major BWV 846, performed by Kimiko Ishizaka, Open Well-Tempered Clavier (2015)",
+    "files": {
+      "piano.txt": {
+        "sha256": "b4728d9a2ae4c0563b9fe71c832e1b265168b92b09fe15759de2a0149c3e6ab9",
+        "split": "license"
+      },
+      "piano.ogg": {
+        "sha256": "abce13d492fbc909db3a00b27c66774220441bb31903f93cf2aef2d4084d93d2",
+        "split": "eval",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/b/b6/Kimiko_Ishizaka_-_Bach_-_Well-Tempered_Clavier%2C_Book_1_-_01_Prelude_No._1_in_C_major%2C_BWV_846.ogg"
+      }
+    }
+  },
+  "address": {
+    "license": "PD-USGov",
+    "url": "https://commons.wikimedia.org/w/index.php?title=File:George_W._Bush%27s_weekly_address_(August_15,_2008).oga&oldid=1271374778",
+    "credit": "Weekly Radio Address, George W. Bush, White House Archives, 15 August 2008",
+    "files": {
+      "address.txt": {
+        "split": "license",
+        "sha256": "5762654f7d821412835f772f7355cecfe805fc31f94827a5f347b136b390ca13"
+      },
+      "address.oga": {
+        "split": "eval",
+        "sha256": "e39c32434e021805767dfdfbe296cd4457a8634ff0ca95d0202b38e59129d4ec",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/7/72/George_W._Bush%27s_weekly_address_%28August_15%2C_2008%29.oga"
+      }
+    }
+  },
+  "tiny_voca": {
+    "url": "https://huggingface.co/gachimoto/tiny-voca-ja/resolve/d80f3834c2be696f6419195d5286b4b6cf0dc25d/",
+    "license": "Apache-2.0",
+    "credit": "Satoshi Fujimoto, tiny-voca-ja v4 (F2 and M2), based on tiny-voca by Muhammed Nazeem (https://huggingface.co/n4ze3m/tiny-voca)",
+    "files": {
+      "README.md": {
+        "split": "license",
+        "sha256": "61c86b7d4d483c7c3245a1f02cb816c56eec24f76698885b8ea144da71ecf9b5"
+      },
+      "onnx/model.json": {
+        "split": "train",
+        "sha256": "16e056da7a5db5a76601f1b9423eb40bcc95f50867a992cf7ede46110f30b015"
+      },
+      "onnx/model.onnx": {
+        "split": "train",
+        "sha256": "3c9842e553db8852df6671cfe06c3df74c04d0647a72f76a76534d20086d5013"
+      }
+    }
+  },
+  "tohoku": {
+    "url": "https://raw.githubusercontent.com/icn-lab/htsvoice-tohoku-f01/8e3306021db135c265f5eda5f062dc489707ddf8/",
+    "license": "CC-BY-4.0",
+    "credit": "HTS voice tohoku-f01, © 2015 Intelligent Communication Network (Ito-Nose) Laboratory, Tohoku University",
+    "files": {
+      "COPYRIGHT.txt": {
+        "split": "license",
+        "sha256": "f7f7a1a696f062704825fcc495d330beeeac8c0ed38d8f5bdd8e90bdc3471c95"
+      },
+      "tohoku-f01-angry.htsvoice": {
+        "split": "train",
+        "sha256": "c246afac0d41ada4010db80ca673b6b51cb8e16e9f3a47487d0df3d2ca5b7ec8"
+      },
+      "tohoku-f01-happy.htsvoice": {
+        "split": "train",
+        "sha256": "6bf9559a0757c5250165de40dda034a7e95504f3a3ce4abce58532cee1040cc0"
+      },
+      "tohoku-f01-neutral.htsvoice": {
+        "split": "train",
+        "sha256": "ded6acb4243b93cc50896199d67b00a7c487662bfcdcd3f9f30a4fb0444b0b46"
+      },
+      "tohoku-f01-sad.htsvoice": {
+        "split": "train",
+        "sha256": "1c76d4d5646c46e13410651c4232b95af8b878e67afd370a605b5de792ba17ee"
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+[project]
+name = "wakeword-training"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "executorch==1.6.0", "torch==2.15.0", "torchao==0.18.0",
+    "numpy==2.6.0", "scipy==1.18.1", "pyarrow==27.0.0", "soundfile==0.14.0",
+    "pyyaml==6.0.5", "kokoro==0.9.4", "misaki==0.9.4", "transformers==4.57.6",
+    "piper-tts==1.9.3", "onnxruntime==1.32.0", "pyopenjtalk-plus==0.4.1.post11",
+]
+
+[project.optional-dependencies]
+cpu = ["torch==2.15.0+cpu"]
+gpu = ["torch===2.15.0"]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+torch = [{ index = "torch-cpu", extra = "cpu" }]
+
+[[tool.uv.index]]
+name = "torch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+line-length = 110
+src = ["."]
+
+[tool.ruff.lint]
+extend-select = ["I"]

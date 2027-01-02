@@ -53,8 +53,8 @@ FEATURES = [
      "verify_reply verify_turns live_chat boundedUserAndAssistantHistory verify_link waitsOnTheSameChatQueueWithinTheirDeadlineAndOtherChatsRemainIndependent"),
     ("voice_call voice_gate",
      "voice_call voice_cli voice_endpointing voice_events voice_gate voice_input_fence voice_lifecycle voice_lineage voice_quiet_input voice_startup voice_transport",
-     "RealtimeVoiceCall ReplyGate VoiceCallEvent VoiceTurns VoicePlayback withCallSession CallAdmission isEndCallAcknowledged",
-     "verify_voice retryRequiresStrictAcknowledgement handlesEverySplitIncludingMultibyteAndCrLf aliasesSettleInOrderWithoutRemovingNewerWork waitForAllResponsesAndPlaybackOfTheAcceptedInput onlyCurrentProviderWordsAndAudioSurviveReplacement deviceOutputAndInputLatencyExtendHalfDuplexGateFlushAndDrain callsRequireOneExactMatchEvenWhenVmHasOnlyUrl"),
+     "RealtimeVoiceCall ReplyGate VoiceCallEvent UserSpeechListener VoiceTurns VoicePlayback withCallSession CallAdmission isEndCallAcknowledged",
+     "verify_voice retryRequiresStrictAcknowledgement handlesEverySplitIncludingMultibyteAndCrLf aliasesSettleInOrderWithoutRemovingNewerWork waitForAllResponsesAndPlaybackOfTheAcceptedInput onlyCurrentProviderWordsAndAudioSurviveReplacement deviceOutputAndInputLatencyExtendHalfDuplexGateFlushAndDrain callsRequireOneExactMatchEvenWhenVmHasOnlyUrl reportsAnUtteranceInServerOrder"),
     ("voice_audio",
      "voice_audio",
      "VoicePcmSource VoicePcmSink AndroidPcm24kTrack AndroidMic24kCapture CapturedPcmFrame MicPcmConditioner WavAudio MicInput checkAudio",
@@ -68,7 +68,8 @@ FEATURES = [
      "roomNoiseIsNeverSpeechHoweverItsLevelSteps tonesBeepsAndTheirSequencesAreNotSpeech theFrameSizeOfTheSourceDoesNotChangeTheResult "
      "quietSyllablesAreSpeechOnEveryPath thePreRollDoesNotLendItsLastFramesToTheWakeGuard "
      "captureEndIsFixedAtTheReadAndUnknownForUntimedBacklog backlogWithoutATimestampStaysOldUntilTheReaderHasCaughtUp "
-     "captureDefersMicrophoneProbeAndAudioRecordUntilFirstRead"),
+     "captureDefersMicrophoneProbeAndAudioRecordUntilFirstRead "
+     "liveCapturePreservesOrderUntilOverflowAndResetStartsClean liveOverflowIsExplicitAndCannotTriggerAnotherCall"),
     ("rtc video_call voice_video",
      "rtc_media_dns rtc_rtp rtc_srtp video_call",
      "RealtimeVideoCall RtcMediaSession RtcJoin AndroidH264SurfaceDecoder VideoStream VideoOutputs VideoInput",
@@ -83,7 +84,8 @@ FEATURES = [
      "disablingListeningCancelsTheWakeCallAndStopsCapture failedCleanupAndCancellationStopListeningAndNoWakeNeverInvokes "
      "feedPcmDispatchesLittleEndianSamplesAcrossSupportedRates playbackSuppressionClearsPreRollAndResumesDetectionCleanly "
      "preRollFrameBufferPreservesPerFrameAutoGainScaleAcrossTrimAndPoll "
-     "listenForCallsPropagatesPerFrameAutoGainScaleThroughWakeWordInput"),
+     "listenForCallsPropagatesPerFrameAutoGainScaleThroughWakeWordInput "
+     "bundledModelMatchesManifestAttributionAndJniLibraries"),
     ("",
      "",
      "AvatarSync soundPlayCommand AndroidSoundPlayer PlaybackEchoGuard",

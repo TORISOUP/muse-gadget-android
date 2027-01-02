@@ -42,9 +42,12 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
 
     private fun itemOf(submission: String) = active[submission] ?: settled[submission]
 
-    fun suppress(itemId: String?) {
-        if (itemId == null) return
-        if (itemId !in suppressedItems) {
+    fun isSuppressed(itemId: String) = itemId in suppressedItems
+
+    /** Returns true only for the first suppression of this item. */
+    fun suppress(itemId: String): Boolean {
+        val fresh = !isSuppressed(itemId)
+        if (fresh) {
             if (suppressedItems.size >= ReplyGate.MAX_IDS) {
                 val it = suppressedItems.iterator()
                 if (it.hasNext()) {
@@ -63,6 +66,7 @@ internal class VoiceTurns(private val emit: (VoiceCallEvent) -> Unit) {
             if (item == itemId) retired.add(sub)
         }
         updateWorking()
+        return fresh
     }
 
     fun completedIfDrained(drained: Boolean): VoiceTurn? {

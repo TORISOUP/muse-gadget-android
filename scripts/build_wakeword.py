@@ -23,6 +23,7 @@ SDK_REPO = Path(os.environ.get("MUSE_SDK_DIR", ROOT / ".cache" / "muse-gadget-sd
 WW_DIR = SDK_REPO / "esp32" / "components" / "muse_wakeword"
 LINUX_WW_DIR = SDK_REPO / "linux" / "wakeword"
 JNI_SRC = ROOT / "native" / "wakeword" / "muse_wakeword_jni.c"
+BUNDLED_PTE = ROOT / "native" / "wakeword" / "models" / "hey_muse_ja_en.pte"
 DEPS_DIR = ROOT / "downloads" / "wakeword-deps"
 REGISTRY = "https://components-file.espressif.com/components"
 ARCHIVES = [
@@ -247,10 +248,25 @@ def build(abi: str, target: str) -> None:
         add_job(cc, LINUX_WW_DIR / "ww_resample.c", ["-ffp-contract=off"])
         add_job(cc, JNI_SRC, [f"-I{WW_DIR}", f"-I{WW_DIR / 'include'}", f"-I{JNI_SRC.parent}", "-ffp-contract=off"])
 
-        pte = WW_DIR / "models" / "hey_muse.pte"
-        model = json.loads(pte.with_suffix(".json").read_text(encoding="utf-8"))
-        if sha256_file(pte) != model["pte_sha256"]:
+        upstream_pte = WW_DIR / "models" / "hey_muse.pte"
+        upstream_model = json.loads(upstream_pte.with_suffix(".json").read_text(encoding="utf-8"))
+        if sha256_file(upstream_pte) != upstream_model["pte_sha256"]:
             raise RuntimeError("hey_muse.pte does not match the upstream model manifest")
+
+        pte = BUNDLED_PTE
+        model = json.loads(pte.with_suffix(".json").read_text(encoding="utf-8"))
+        if model.get("smoke", False):
+            raise RuntimeError(f"{pte.name} is a smoke-test artifact and must not be bundled")
+        if sha256_file(pte) != model["pte_sha256"] or pte.stat().st_size != model["pte_size"]:
+            raise RuntimeError(f"{pte.name} does not match its model manifest")
+        state_spec = lambda m: [(s["shape"], s["dtype"], s["zero_point"]) for s in m["state"]]
+        contract_keys = ("input", "output", "state_bytes", "frontend")
+        if (
+            any(model[k] != upstream_model[k] for k in contract_keys)
+            or state_spec(model) != state_spec(upstream_model)
+            or model["executorch"]["esp_idf_component"] != upstream_model["executorch"]["esp_idf_component"]
+        ):
+            raise RuntimeError(f"{pte.name} does not match the upstream wake-word runner contract")
         pte_posix = pte.as_posix()
         pte_asm = (WW_DIR / "hey_muse_pte.S.in").read_text(encoding="utf-8")
         pte_asm = pte_asm.replace("@HEY_MUSE_PTE_PATH@", pte_posix).replace("@HEY_MUSE_PTE_LEN@", str(pte.stat().st_size))

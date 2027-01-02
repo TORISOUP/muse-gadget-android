@@ -138,8 +138,18 @@ def build(abi: str, target: str) -> None:
         strip = bin_dir / f"llvm-strip{exe_suffix}"
         platform_flags = ["--target=" + target, f"--sysroot={sysroot}"]
 
-    celt_srcs = parse_mk_sources(OPUS_SRC / "celt_sources.mk", ["CELT_SOURCES"])
-    silk_srcs = parse_mk_sources(OPUS_SRC / "silk_sources.mk", ["SILK_SOURCES", "SILK_SOURCES_FIXED"])
+    celt_vars = ["CELT_SOURCES"]
+    silk_vars = ["SILK_SOURCES", "SILK_SOURCES_FIXED"]
+    arm_neon_flags: list[str] = []
+    if abi in ("armeabi-v7a", "arm64-v8a"):
+        celt_vars.append("CELT_SOURCES_ARM_NEON_INTR")
+        silk_vars.extend(["SILK_SOURCES_ARM_NEON_INTR", "SILK_SOURCES_FIXED_ARM_NEON_INTR"])
+        arm_neon_flags = [
+            "-DOPUS_ARM_MAY_HAVE_NEON_INTR=1",
+            "-DOPUS_ARM_PRESUME_NEON_INTR=1",
+        ]
+    celt_srcs = parse_mk_sources(OPUS_SRC / "celt_sources.mk", celt_vars)
+    silk_srcs = parse_mk_sources(OPUS_SRC / "silk_sources.mk", silk_vars)
     opus_srcs = parse_mk_sources(OPUS_SRC / "opus_sources.mk", ["OPUS_SOURCES", "OPUS_SOURCES_FLOAT"])
     all_rel = sorted(set(celt_srcs + silk_srcs + opus_srcs))
     c_files = [OPUS_SRC / rel for rel in all_rel]
@@ -150,6 +160,7 @@ def build(abi: str, target: str) -> None:
         str(clang),
         *platform_flags,
         *(["-march=armv7-a", "-mfpu=neon", "-mfloat-abi=softfp"] if abi == "armeabi-v7a" else []),
+        *arm_neon_flags,
         "-fPIC",
         "-O3",
         "-ffunction-sections",
@@ -166,7 +177,6 @@ def build(abi: str, target: str) -> None:
         "-DHAVE_LRINTF=1",
         "-DHAVE_LRINT=1",
         "-DVAR_ARRAYS=1",
-        "-DOPUS_HAVE_RTCD=0",
         "-DENABLE_HARDENING=1",
         f"-I{OPUS_SRC / 'include'}",
         f"-I{OPUS_SRC / 'celt'}",

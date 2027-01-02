@@ -1,8 +1,6 @@
 package jp.nuits.muse.protocol
 
 import org.bouncycastle.math.ec.rfc7748.X25519
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.locks.ReentrantLock
@@ -26,19 +24,50 @@ object NoiseProto {
     private fun validFieldNumber(fieldNumber: Int): Boolean =
         fieldNumber in 1..MAX_FIELD_NUMBER && fieldNumber !in 19000..19999
 
-    fun encodeVarint(unsignedValue: Long): ByteArray {
-        val out = ByteArrayOutputStream(10)
+    internal fun varintSize(unsignedValue: Long): Int {
+        var v = unsignedValue
+        var size = 1
+        while (true) {
+            v = v ushr 7
+            if (v == 0L) return size
+            size++
+        }
+    }
+
+    internal fun writeVarint(dst: ByteArray, offset: Int, unsignedValue: Long): Int {
+        var pos = offset
         var v = unsignedValue
         while (true) {
             val b = (v and 0x7FL).toInt()
             v = v ushr 7
             if (v != 0L) {
-                out.write(b or 0x80)
+                dst[pos++] = (b or 0x80).toByte()
             } else {
-                out.write(b)
-                return out.toByteArray()
+                dst[pos++] = b.toByte()
+                return pos
             }
         }
+    }
+
+    internal fun keyValue(fieldNumber: Int, wireType: Int): Long =
+        (fieldNumber.toLong() shl 3) or wireType.toLong()
+
+    internal fun keySize(fieldNumber: Int, wireType: Int): Int =
+        varintSize(keyValue(fieldNumber, wireType))
+
+    internal fun delimitedHeaderSize(fieldNumber: Int, payloadLen: Int): Int =
+        keySize(fieldNumber, WIRE_DELIMITED) + varintSize(payloadLen.toLong())
+
+    internal fun writeDelimitedHeader(dst: ByteArray, offset: Int, fieldNumber: Int, payloadLen: Int): Int {
+        var pos = writeVarint(dst, offset, keyValue(fieldNumber, WIRE_DELIMITED))
+        pos = writeVarint(dst, pos, payloadLen.toLong())
+        return pos
+    }
+
+    fun encodeVarint(unsignedValue: Long): ByteArray {
+        val out = ByteArray(varintSize(unsignedValue))
+        writeVarint(out, 0, unsignedValue)
+        return out
     }
 
     fun encodeKey(fieldNumber: Int, wireType: Int): ByteArray {
@@ -46,11 +75,17 @@ object NoiseProto {
         if (wireType !in intArrayOf(WIRE_VARINT, WIRE_FIXED64, WIRE_DELIMITED, WIRE_FIXED32)) {
             throw ProtoException("Invalid wire type: $wireType")
         }
-        return encodeVarint(((fieldNumber.toLong() shl 3) or wireType.toLong()))
+        return encodeVarint(keyValue(fieldNumber, wireType))
     }
 
-    fun varintField(fieldNumber: Int, unsignedValue: Long): ByteArray =
-        encodeKey(fieldNumber, WIRE_VARINT) + encodeVarint(unsignedValue)
+    fun varintField(fieldNumber: Int, unsignedValue: Long): ByteArray {
+        if (!validFieldNumber(fieldNumber)) throw ProtoException("Invalid field number: $fieldNumber")
+        val k = keyValue(fieldNumber, WIRE_VARINT)
+        val out = ByteArray(varintSize(k) + varintSize(unsignedValue))
+        val pos = writeVarint(out, 0, k)
+        writeVarint(out, pos, unsignedValue)
+        return out
+    }
 
     fun int64Field(fieldNumber: Int, value: Long): ByteArray = varintField(fieldNumber, value)
 
@@ -64,14 +99,102 @@ object NoiseProto {
     fun boolField(fieldNumber: Int, value: Boolean): ByteArray =
         varintField(fieldNumber, if (value) 1L else 0L)
 
-    fun delimitedField(fieldNumber: Int, payload: ByteArray): ByteArray =
-        encodeKey(fieldNumber, WIRE_DELIMITED) + encodeVarint(payload.size.toLong()) + payload
+    fun delimitedField(fieldNumber: Int, payload: ByteArray): ByteArray {
+        if (!validFieldNumber(fieldNumber)) throw ProtoException("Invalid field number: $fieldNumber")
+        val hdrSize = delimitedHeaderSize(fieldNumber, payload.size)
+        val out = ByteArray(hdrSize + payload.size)
+        val pos = writeDelimitedHeader(out, 0, fieldNumber, payload.size)
+        System.arraycopy(payload, 0, out, pos, payload.size)
+        return out
+    }
 
     fun stringField(fieldNumber: Int, value: String): ByteArray =
         delimitedField(fieldNumber, value.toByteArray(Charsets.UTF_8))
 
     fun bytesField(fieldNumber: Int, value: ByteArray): ByteArray =
         delimitedField(fieldNumber, value)
+
+    /** Zero-allocation bounded protobuf reader over [data]`[pos, limit)`. */
+    internal class Cursor(val data: ByteArray, var pos: Int, val limit: Int) {
+        var fieldNumber: Int = 0
+        var wireType: Int = 0
+
+        fun hasRemaining(): Boolean = pos < limit
+
+        fun readVarint(): Long {
+            var value = 0L
+            var shift = 0
+            var offset = pos
+            val end = limit
+            for (i in 0 until 10) {
+                if (offset >= end) throw ProtoException("Truncated varint")
+                val b = data[offset].toInt() and 0xFF
+                offset += 1
+                if (i == 9 && (b and 0xFE) != 0) throw ProtoException("Malformed varint")
+                value = value or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) {
+                    pos = offset
+                    return value
+                }
+                shift += 7
+            }
+            throw ProtoException("Malformed varint")
+        }
+
+        fun readKey() {
+            val key = readVarint()
+            if (key < 0L || key > Int.MAX_VALUE.toLong()) throw ProtoException("Invalid key")
+            val fn = (key ushr 3).toInt()
+            val wt = (key and 0x07L).toInt()
+            if (!validFieldNumber(fn)) throw ProtoException("Invalid field number")
+            if (wt != WIRE_VARINT && wt != WIRE_FIXED64 && wt != WIRE_DELIMITED && wt != WIRE_FIXED32) {
+                throw ProtoException("Invalid wire type")
+            }
+            fieldNumber = fn
+            wireType = wt
+        }
+
+        /** Advances past a delimited field and returns its payload length; payload sits at `[pos - len, pos)`. */
+        fun readDelimitedLength(): Int {
+            val lenUnsigned = readVarint()
+            if (lenUnsigned < 0L || lenUnsigned > (limit - pos).toLong()) {
+                throw ProtoException("Truncated delimited field")
+            }
+            val len = lenUnsigned.toInt()
+            pos += len
+            return len
+        }
+
+        fun readDelimitedBytes(): ByteArray {
+            val len = readDelimitedLength()
+            return if (len == 0) EMPTY_BYTES else data.copyOfRange(pos - len, pos)
+        }
+
+        fun readUtf8String(): String {
+            val len = readDelimitedLength()
+            return if (len == 0) "" else data.decodeToString(pos - len, pos, throwOnInvalidSequence = true)
+        }
+
+        fun skipField(wt: Int) {
+            when (wt) {
+                WIRE_VARINT -> readVarint()
+                WIRE_FIXED64 -> {
+                    val next = pos + 8
+                    if (next > limit) throw ProtoException("Truncated fixed64")
+                    pos = next
+                }
+                WIRE_DELIMITED -> readDelimitedLength()
+                WIRE_FIXED32 -> {
+                    val next = pos + 4
+                    if (next > limit) throw ProtoException("Truncated fixed32")
+                    pos = next
+                }
+                else -> throw ProtoException("Invalid wire type")
+            }
+        }
+    }
+
+    internal val EMPTY_BYTES = ByteArray(0)
 
     fun readVarint(data: ByteArray, startOffset: Int): Pair<Long, Int> {
         var value = 0L
@@ -151,51 +274,90 @@ object NoiseFraming {
     const val ASSEMBLY_TTL_MS = 60_000L
     private val rng = SecureRandom()
 
+    internal fun nextChunkId(): Long = rng.nextLong()
+
+    internal fun noiseFrameHeaderSize(chunkId: Long, chunkIndex: Long, totalChunks: Long, payloadLen: Int): Int {
+        var size = 0
+        if (chunkId != 0L) size += 1 + NoiseProto.varintSize(chunkId)
+        if (chunkIndex != 0L) {
+            if (chunkIndex < 0L || chunkIndex > 0xFFFFFFFFL) throw ProtoException("uint32 out of range")
+            size += 1 + NoiseProto.varintSize(chunkIndex)
+        }
+        if (totalChunks != 0L) {
+            if (totalChunks < 0L || totalChunks > 0xFFFFFFFFL) throw ProtoException("uint32 out of range")
+            size += 1 + NoiseProto.varintSize(totalChunks)
+        }
+        if (payloadLen > 0) size += NoiseProto.delimitedHeaderSize(4, payloadLen)
+        return size
+    }
+
+    internal fun writeNoiseFrameHeader(
+        dst: ByteArray,
+        offset: Int,
+        chunkId: Long,
+        chunkIndex: Long,
+        totalChunks: Long,
+        payloadLen: Int,
+    ): Int {
+        var pos = offset
+        if (chunkId != 0L) {
+            dst[pos++] = (1 shl 3).toByte()
+            pos = NoiseProto.writeVarint(dst, pos, chunkId)
+        }
+        if (chunkIndex != 0L) {
+            dst[pos++] = (2 shl 3).toByte()
+            pos = NoiseProto.writeVarint(dst, pos, chunkIndex)
+        }
+        if (totalChunks != 0L) {
+            dst[pos++] = (3 shl 3).toByte()
+            pos = NoiseProto.writeVarint(dst, pos, totalChunks)
+        }
+        if (payloadLen > 0) {
+            pos = NoiseProto.writeDelimitedHeader(dst, pos, 4, payloadLen)
+        }
+        return pos
+    }
+
     fun encodeNoiseFrame(frame: NoiseTransportFrame): ByteArray {
-        val out = ByteArrayOutputStream()
-        if (frame.chunkId != 0L) out.write(NoiseProto.int64Field(1, frame.chunkId))
-        if (frame.chunkIndex != 0L) out.write(NoiseProto.uint32Field(2, frame.chunkIndex))
-        if (frame.totalChunks != 0L) out.write(NoiseProto.uint32Field(3, frame.totalChunks))
-        if (frame.payload.isNotEmpty()) out.write(NoiseProto.bytesField(4, frame.payload))
-        return out.toByteArray()
+        val payloadLen = frame.payload.size
+        val hdrSize = noiseFrameHeaderSize(frame.chunkId, frame.chunkIndex, frame.totalChunks, payloadLen)
+        val out = ByteArray(hdrSize + payloadLen)
+        val pos = writeNoiseFrameHeader(out, 0, frame.chunkId, frame.chunkIndex, frame.totalChunks, payloadLen)
+        if (payloadLen > 0) System.arraycopy(frame.payload, 0, out, pos, payloadLen)
+        return out
     }
 
     fun decodeNoiseFrame(data: ByteArray): NoiseTransportFrame {
         var chunkId = 0L
         var chunkIndex = 0L
         var totalChunks = 1L
-        var payload = ByteArray(0)
-        var offset = 0
-        while (offset < data.size) {
-            val (fn, wt, next) = NoiseProto.readKey(data, offset)
-            offset = when (fn) {
+        var payloadStart = 0
+        var payloadLen = 0
+        val c = NoiseProto.Cursor(data, 0, data.size)
+        while (c.hasRemaining()) {
+            c.readKey()
+            when (c.fieldNumber) {
                 1 -> {
-                    if (wt != NoiseProto.WIRE_VARINT) throw ProtoException("chunk_id wrong wire type")
-                    val (v, n) = NoiseProto.readVarint(data, next)
-                    chunkId = v
-                    n
+                    if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("chunk_id wrong wire type")
+                    chunkId = c.readVarint()
                 }
                 2 -> {
-                    if (wt != NoiseProto.WIRE_VARINT) throw ProtoException("chunk_index wrong wire type")
-                    val (v, n) = NoiseProto.readVarint(data, next)
-                    chunkIndex = NoiseProto.decodeUint32(v)
-                    n
+                    if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("chunk_index wrong wire type")
+                    chunkIndex = NoiseProto.decodeUint32(c.readVarint())
                 }
                 3 -> {
-                    if (wt != NoiseProto.WIRE_VARINT) throw ProtoException("total_chunks wrong wire type")
-                    val (v, n) = NoiseProto.readVarint(data, next)
-                    totalChunks = NoiseProto.decodeUint32(v)
-                    n
+                    if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("total_chunks wrong wire type")
+                    totalChunks = NoiseProto.decodeUint32(c.readVarint())
                 }
                 4 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("payload wrong wire type")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    payload = b
-                    n
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("payload wrong wire type")
+                    payloadLen = c.readDelimitedLength()
+                    payloadStart = c.pos - payloadLen
                 }
-                else -> NoiseProto.skipField(data, next, wt)
+                else -> c.skipField(c.wireType)
             }
         }
+        val payload = if (payloadLen == 0) NoiseProto.EMPTY_BYTES else data.copyOfRange(payloadStart, payloadStart + payloadLen)
         return NoiseTransportFrame(chunkId, chunkIndex, totalChunks, payload)
     }
 
@@ -204,20 +366,22 @@ object NoiseFraming {
         val totalChunks = maxOf(1, (data.size + MAX_CHUNK_PAYLOAD - 1) / MAX_CHUNK_PAYLOAD)
         require(totalChunks.toLong() <= MAX_TOTAL_CHUNKS) { "Payload too large for noise framing" }
         if (data.isEmpty()) {
-            return listOf(encodeNoiseFrame(NoiseTransportFrame(selectedId, 0L, 1L, ByteArray(0))))
+            val hdrSize = noiseFrameHeaderSize(selectedId, 0L, 1L, 0)
+            val out = ByteArray(hdrSize)
+            writeNoiseFrameHeader(out, 0, selectedId, 0L, 1L, 0)
+            return listOf(out)
         }
-        return (0 until totalChunks).map { idx ->
+        val frames = ArrayList<ByteArray>(totalChunks)
+        for (idx in 0 until totalChunks) {
             val start = idx * MAX_CHUNK_PAYLOAD
-            val end = minOf(start + MAX_CHUNK_PAYLOAD, data.size)
-            encodeNoiseFrame(
-                NoiseTransportFrame(
-                    chunkId = selectedId,
-                    chunkIndex = idx.toLong(),
-                    totalChunks = totalChunks.toLong(),
-                    payload = data.copyOfRange(start, end),
-                )
-            )
+            val len = minOf(MAX_CHUNK_PAYLOAD, data.size - start)
+            val hdrSize = noiseFrameHeaderSize(selectedId, idx.toLong(), totalChunks.toLong(), len)
+            val out = ByteArray(hdrSize + len)
+            val pos = writeNoiseFrameHeader(out, 0, selectedId, idx.toLong(), totalChunks.toLong(), len)
+            System.arraycopy(data, start, out, pos, len)
+            frames.add(out)
         }
+        return frames
     }
 
     class Decoder(private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
@@ -231,44 +395,105 @@ object NoiseFraming {
         private val pending = LinkedHashMap<Long, Assembly>()
         private var poisoned = false
 
-        fun decode(frameBytes: ByteArray): ByteArray? {
+        internal class Slice(val data: ByteArray, val start: Int, val end: Int)
+
+        internal fun decodeSlice(frameBytes: ByteArray): Slice? {
             if (poisoned) throw IllegalStateException("NoiseFrameDecoder poisoned")
             try {
-                val frame = decodeNoiseFrame(frameBytes)
-                require(frame.totalChunks in 1..MAX_TOTAL_CHUNKS) { "Invalid totalChunks" }
-                require(frame.chunkIndex in 0 until frame.totalChunks) { "chunkIndex out of range" }
-                require(frame.payload.size <= MAX_CHUNK_PAYLOAD) { "Noise frame payload too large" }
+                var chunkId = 0L
+                var chunkIndex = 0L
+                var totalChunks = 1L
+                var payloadStart = 0
+                var payloadLen = 0
+                val c = NoiseProto.Cursor(frameBytes, 0, frameBytes.size)
+                while (c.hasRemaining()) {
+                    c.readKey()
+                    when (c.fieldNumber) {
+                        1 -> {
+                            if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("chunk_id wrong wire type")
+                            chunkId = c.readVarint()
+                        }
+                        2 -> {
+                            if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("chunk_index wrong wire type")
+                            chunkIndex = NoiseProto.decodeUint32(c.readVarint())
+                        }
+                        3 -> {
+                            if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("total_chunks wrong wire type")
+                            totalChunks = NoiseProto.decodeUint32(c.readVarint())
+                        }
+                        4 -> {
+                            if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("payload wrong wire type")
+                            payloadLen = c.readDelimitedLength()
+                            payloadStart = c.pos - payloadLen
+                        }
+                        else -> c.skipField(c.wireType)
+                    }
+                }
+                require(totalChunks in 1..MAX_TOTAL_CHUNKS) { "Invalid totalChunks" }
+                require(chunkIndex in 0 until totalChunks) { "chunkIndex out of range" }
+                require(payloadLen <= MAX_CHUNK_PAYLOAD) { "Noise frame payload too large" }
+
+                val totalInt = totalChunks.toInt()
+                val idxInt = chunkIndex.toInt()
+                if (pending.isEmpty() && totalInt == 1) {
+                    return Slice(frameBytes, payloadStart, payloadStart + payloadLen)
+                }
 
                 val now = clockMs()
-                pending.entries.removeIf { now - it.value.createdAtMs > ASSEMBLY_TTL_MS }
+                if (pending.isNotEmpty()) {
+                    val it = pending.entries.iterator()
+                    while (it.hasNext()) {
+                        if (now - it.next().value.createdAtMs > ASSEMBLY_TTL_MS) it.remove()
+                    }
+                }
+                if (totalInt == 1 && !pending.containsKey(chunkId)) {
+                    require(pending.size < MAX_PENDING_ASSEMBLIES) { "Too many pending noise assemblies" }
+                    return Slice(frameBytes, payloadStart, payloadStart + payloadLen)
+                }
 
-                val totalInt = frame.totalChunks.toInt()
-                val idxInt = frame.chunkIndex.toInt()
-                val asm = pending.getOrPut(frame.chunkId) {
+                val payload = if (payloadLen == 0) NoiseProto.EMPTY_BYTES else frameBytes.copyOfRange(payloadStart, payloadStart + payloadLen)
+                val asm = pending.getOrPut(chunkId) {
                     require(pending.size < MAX_PENDING_ASSEMBLIES) { "Too many pending noise assemblies" }
                     Assembly(total = totalInt, createdAtMs = now)
                 }
                 if (asm.total != totalInt || idxInt in asm.chunks) {
-                    pending.remove(frame.chunkId)
+                    pending.remove(chunkId)
                     throw IllegalArgumentException("Inconsistent or duplicate noise chunk")
                 }
-                asm.totalBytes += frame.payload.size
+                asm.totalBytes += payload.size
                 if (asm.totalBytes > MAX_ASSEMBLY_BYTES) {
-                    pending.remove(frame.chunkId)
+                    pending.remove(chunkId)
                     throw IllegalArgumentException("Noise assembly exceeded byte budget")
                 }
-                asm.chunks[idxInt] = frame.payload
+                asm.chunks[idxInt] = payload
                 if (asm.chunks.size < asm.total) return null
-                pending.remove(frame.chunkId)
-                if (asm.total == 1) return asm.chunks[0]!!
-                val out = ByteArrayOutputStream(asm.totalBytes)
-                for (i in 0 until asm.total) {
-                    out.write(asm.chunks[i]!!)
+                pending.remove(chunkId)
+                if (asm.total == 1) {
+                    val p = asm.chunks[0]!!
+                    return Slice(p, 0, p.size)
                 }
-                return out.toByteArray()
+                val out = ByteArray(asm.totalBytes)
+                var outPos = 0
+                for (i in 0 until asm.total) {
+                    val part = asm.chunks[i]!!
+                    System.arraycopy(part, 0, out, outPos, part.size)
+                    outPos += part.size
+                }
+                return Slice(out, 0, out.size)
             } catch (e: Exception) {
                 poisoned = true
                 throw e
+            }
+        }
+
+        fun decode(frameBytes: ByteArray): ByteArray? {
+            val slice = decodeSlice(frameBytes) ?: return null
+            return if (slice.start == 0 && slice.end == slice.data.size) {
+                slice.data
+            } else if (slice.start == slice.end) {
+                NoiseProto.EMPTY_BYTES
+            } else {
+                slice.data.copyOfRange(slice.start, slice.end)
             }
         }
     }
@@ -337,230 +562,394 @@ data class ServiceFrame(
 )
 
 object NoiseEnvelope {
-    private fun decodeUtf8Strict(bytes: ByteArray): String = bytes.decodeToString(throwOnInvalidSequence = true)
-
-    fun encodeHeader(h: NoiseHeader): ByteArray {
-        val out = ByteArrayOutputStream()
-        if (h.key.isNotEmpty()) out.write(NoiseProto.stringField(1, h.key))
-        if (h.value.isNotEmpty()) out.write(NoiseProto.stringField(2, h.value))
-        return out.toByteArray()
+    private fun headerSize(kBytes: ByteArray, vBytes: ByteArray): Int {
+        var s = 0
+        if (kBytes.isNotEmpty()) s += NoiseProto.delimitedHeaderSize(1, kBytes.size) + kBytes.size
+        if (vBytes.isNotEmpty()) s += NoiseProto.delimitedHeaderSize(2, vBytes.size) + vBytes.size
+        return s
     }
 
-    fun decodeHeader(data: ByteArray): NoiseHeader {
+    private fun writeHeader(dst: ByteArray, offset: Int, kBytes: ByteArray, vBytes: ByteArray): Int {
+        var pos = offset
+        if (kBytes.isNotEmpty()) {
+            pos = NoiseProto.writeDelimitedHeader(dst, pos, 1, kBytes.size)
+            System.arraycopy(kBytes, 0, dst, pos, kBytes.size)
+            pos += kBytes.size
+        }
+        if (vBytes.isNotEmpty()) {
+            pos = NoiseProto.writeDelimitedHeader(dst, pos, 2, vBytes.size)
+            System.arraycopy(vBytes, 0, dst, pos, vBytes.size)
+            pos += vBytes.size
+        }
+        return pos
+    }
+
+    fun encodeHeader(h: NoiseHeader): ByteArray {
+        val kBytes = if (h.key.isEmpty()) NoiseProto.EMPTY_BYTES else h.key.toByteArray(Charsets.UTF_8)
+        val vBytes = if (h.value.isEmpty()) NoiseProto.EMPTY_BYTES else h.value.toByteArray(Charsets.UTF_8)
+        val out = ByteArray(headerSize(kBytes, vBytes))
+        writeHeader(out, 0, kBytes, vBytes)
+        return out
+    }
+
+    internal fun decodeHeaderRange(data: ByteArray, start: Int, end: Int): NoiseHeader {
         var k = ""
         var v = ""
-        var off = 0
-        while (off < data.size) {
-            val (fn, wt, next) = NoiseProto.readKey(data, off)
-            off = when (fn) {
+        val c = NoiseProto.Cursor(data, start, end)
+        while (c.hasRemaining()) {
+            c.readKey()
+            when (c.fieldNumber) {
                 1 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("Header.key wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    k = decodeUtf8Strict(b)
-                    n
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("Header.key wrong wire")
+                    k = c.readUtf8String()
                 }
                 2 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("Header.value wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    v = decodeUtf8Strict(b)
-                    n
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("Header.value wrong wire")
+                    v = c.readUtf8String()
                 }
-                else -> NoiseProto.skipField(data, next, wt)
+                else -> c.skipField(c.wireType)
             }
         }
         return NoiseHeader(k, v)
     }
 
-    fun encodeRequest(req: ServiceFrameValue.Request): ByteArray {
-        val out = ByteArrayOutputStream()
-        if (req.verb.isNotEmpty()) out.write(NoiseProto.stringField(1, req.verb))
-        if (req.path.isNotEmpty()) out.write(NoiseProto.stringField(2, req.path))
-        for (h in req.headers) out.write(NoiseProto.delimitedField(3, encodeHeader(h)))
-        if (req.body.isNotEmpty()) out.write(NoiseProto.bytesField(4, req.body))
-        if (req.endBody) out.write(NoiseProto.boolField(5, true))
-        return out.toByteArray()
-    }
+    fun decodeHeader(data: ByteArray): NoiseHeader = decodeHeaderRange(data, 0, data.size)
 
-    fun decodeResponse(data: ByteArray): ServiceFrameValue.Response {
-        var status = 0
-        val headers = mutableListOf<NoiseHeader>()
-        var body = ByteArray(0)
-        var endBody = false
-        var off = 0
-        while (off < data.size) {
-            val (fn, wt, next) = NoiseProto.readKey(data, off)
-            off = when (fn) {
-                1 -> {
-                    if (wt != NoiseProto.WIRE_VARINT) throw ProtoException("Response.status wrong wire")
-                    val (v, n) = NoiseProto.readVarint(data, next)
-                    status = NoiseProto.decodeInt32(v)
-                    n
-                }
-                2 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("Response.headers wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    headers.add(decodeHeader(b))
-                    n
-                }
-                3 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("Response.body wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    body = b
-                    n
-                }
-                4 -> {
-                    if (wt != NoiseProto.WIRE_VARINT) throw ProtoException("Response.endBody wrong wire")
-                    val (v, n) = NoiseProto.readVarint(data, next)
-                    endBody = v != 0L
-                    n
-                }
-                else -> NoiseProto.skipField(data, next, wt)
+    fun encodeRequest(req: ServiceFrameValue.Request): ByteArray {
+        val verbBytes = if (req.verb.isEmpty()) NoiseProto.EMPTY_BYTES else req.verb.toByteArray(Charsets.UTF_8)
+        val pathBytes = if (req.path.isEmpty()) NoiseProto.EMPTY_BYTES else req.path.toByteArray(Charsets.UTF_8)
+        val hdrCount = req.headers.size
+        val hdrKeys = if (hdrCount == 0) null else Array(hdrCount) { i ->
+            val k = req.headers[i].key
+            if (k.isEmpty()) NoiseProto.EMPTY_BYTES else k.toByteArray(Charsets.UTF_8)
+        }
+        val hdrVals = if (hdrCount == 0) null else Array(hdrCount) { i ->
+            val v = req.headers[i].value
+            if (v.isEmpty()) NoiseProto.EMPTY_BYTES else v.toByteArray(Charsets.UTF_8)
+        }
+        var size = 0
+        if (verbBytes.isNotEmpty()) size += NoiseProto.delimitedHeaderSize(1, verbBytes.size) + verbBytes.size
+        if (pathBytes.isNotEmpty()) size += NoiseProto.delimitedHeaderSize(2, pathBytes.size) + pathBytes.size
+        if (hdrKeys != null && hdrVals != null) {
+            for (i in 0 until hdrCount) {
+                val hs = headerSize(hdrKeys[i], hdrVals[i])
+                size += NoiseProto.delimitedHeaderSize(3, hs) + hs
             }
         }
-        return ServiceFrameValue.Response(status, headers, body, endBody)
+        if (req.body.isNotEmpty()) size += NoiseProto.delimitedHeaderSize(4, req.body.size) + req.body.size
+        if (req.endBody) size += 2
+        val out = ByteArray(size)
+        var pos = 0
+        if (verbBytes.isNotEmpty()) {
+            pos = NoiseProto.writeDelimitedHeader(out, pos, 1, verbBytes.size)
+            System.arraycopy(verbBytes, 0, out, pos, verbBytes.size)
+            pos += verbBytes.size
+        }
+        if (pathBytes.isNotEmpty()) {
+            pos = NoiseProto.writeDelimitedHeader(out, pos, 2, pathBytes.size)
+            System.arraycopy(pathBytes, 0, out, pos, pathBytes.size)
+            pos += pathBytes.size
+        }
+        if (hdrKeys != null && hdrVals != null) {
+            for (i in 0 until hdrCount) {
+                val hs = headerSize(hdrKeys[i], hdrVals[i])
+                pos = NoiseProto.writeDelimitedHeader(out, pos, 3, hs)
+                pos = writeHeader(out, pos, hdrKeys[i], hdrVals[i])
+            }
+        }
+        if (req.body.isNotEmpty()) {
+            pos = NoiseProto.writeDelimitedHeader(out, pos, 4, req.body.size)
+            System.arraycopy(req.body, 0, out, pos, req.body.size)
+            pos += req.body.size
+        }
+        if (req.endBody) {
+            out[pos++] = (5 shl 3).toByte()
+            out[pos] = 1
+        }
+        return out
+    }
+
+    internal fun decodeResponseRange(data: ByteArray, start: Int, end: Int): ServiceFrameValue.Response {
+        var status = 0
+        var headers: ArrayList<NoiseHeader>? = null
+        var body = NoiseProto.EMPTY_BYTES
+        var endBody = false
+        val c = NoiseProto.Cursor(data, start, end)
+        while (c.hasRemaining()) {
+            c.readKey()
+            when (c.fieldNumber) {
+                1 -> {
+                    if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("Response.status wrong wire")
+                    status = NoiseProto.decodeInt32(c.readVarint())
+                }
+                2 -> {
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("Response.headers wrong wire")
+                    val len = c.readDelimitedLength()
+                    val list = headers ?: ArrayList<NoiseHeader>(4).also { headers = it }
+                    list.add(decodeHeaderRange(data, c.pos - len, c.pos))
+                }
+                3 -> {
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("Response.body wrong wire")
+                    body = c.readDelimitedBytes()
+                }
+                4 -> {
+                    if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("Response.endBody wrong wire")
+                    endBody = c.readVarint() != 0L
+                }
+                else -> c.skipField(c.wireType)
+            }
+        }
+        return ServiceFrameValue.Response(status, headers ?: emptyList(), body, endBody)
+    }
+
+    fun decodeResponse(data: ByteArray): ServiceFrameValue.Response = decodeResponseRange(data, 0, data.size)
+
+    internal fun bodyChunkSize(chunk: ServiceFrameValue.BodyChunk): Int {
+        var size = 0
+        if (chunk.data.isNotEmpty()) size += NoiseProto.delimitedHeaderSize(1, chunk.data.size) + chunk.data.size
+        if (chunk.endBody) size += 2
+        return size
+    }
+
+    internal fun writeBodyChunk(dst: ByteArray, offset: Int, chunk: ServiceFrameValue.BodyChunk): Int {
+        var pos = offset
+        if (chunk.data.isNotEmpty()) {
+            pos = NoiseProto.writeDelimitedHeader(dst, pos, 1, chunk.data.size)
+            System.arraycopy(chunk.data, 0, dst, pos, chunk.data.size)
+            pos += chunk.data.size
+        }
+        if (chunk.endBody) {
+            dst[pos++] = (2 shl 3).toByte()
+            dst[pos++] = 1
+        }
+        return pos
     }
 
     fun encodeBodyChunk(chunk: ServiceFrameValue.BodyChunk): ByteArray {
-        val out = ByteArrayOutputStream()
-        if (chunk.data.isNotEmpty()) out.write(NoiseProto.bytesField(1, chunk.data))
-        if (chunk.endBody) out.write(NoiseProto.boolField(2, true))
-        return out.toByteArray()
+        val out = ByteArray(bodyChunkSize(chunk))
+        writeBodyChunk(out, 0, chunk)
+        return out
     }
 
-    fun decodeBodyChunk(data: ByteArray): ServiceFrameValue.BodyChunk {
-        var chunkData = ByteArray(0)
+    internal fun decodeBodyChunkRange(data: ByteArray, start: Int, end: Int): ServiceFrameValue.BodyChunk {
+        var chunkData = NoiseProto.EMPTY_BYTES
         var endBody = false
-        var off = 0
-        while (off < data.size) {
-            val (fn, wt, next) = NoiseProto.readKey(data, off)
-            off = when (fn) {
+        val c = NoiseProto.Cursor(data, start, end)
+        while (c.hasRemaining()) {
+            c.readKey()
+            when (c.fieldNumber) {
                 1 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("BodyChunk.data wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    chunkData = b
-                    n
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("BodyChunk.data wrong wire")
+                    chunkData = c.readDelimitedBytes()
                 }
                 2 -> {
-                    if (wt != NoiseProto.WIRE_VARINT) throw ProtoException("BodyChunk.endBody wrong wire")
-                    val (v, n) = NoiseProto.readVarint(data, next)
-                    endBody = v != 0L
-                    n
+                    if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("BodyChunk.endBody wrong wire")
+                    endBody = c.readVarint() != 0L
                 }
-                else -> NoiseProto.skipField(data, next, wt)
+                else -> c.skipField(c.wireType)
             }
         }
         return ServiceFrameValue.BodyChunk(chunkData, endBody)
     }
 
+    fun decodeBodyChunk(data: ByteArray): ServiceFrameValue.BodyChunk = decodeBodyChunkRange(data, 0, data.size)
+
     fun encodeReset(reset: ServiceFrameValue.Reset): ByteArray {
-        val out = ByteArrayOutputStream()
-        if (reset.code != NoiseResetCode.UNSPECIFIED) out.write(NoiseProto.int32Field(1, reset.code.code))
-        if (reset.reason.isNotEmpty()) out.write(NoiseProto.stringField(2, reset.reason))
-        return out.toByteArray()
+        val reasonBytes = if (reset.reason.isEmpty()) NoiseProto.EMPTY_BYTES else reset.reason.toByteArray(Charsets.UTF_8)
+        var size = 0
+        if (reset.code != NoiseResetCode.UNSPECIFIED) size += 1 + NoiseProto.varintSize(reset.code.code.toLong())
+        if (reasonBytes.isNotEmpty()) size += NoiseProto.delimitedHeaderSize(2, reasonBytes.size) + reasonBytes.size
+        val out = ByteArray(size)
+        var pos = 0
+        if (reset.code != NoiseResetCode.UNSPECIFIED) {
+            out[pos++] = (1 shl 3).toByte()
+            pos = NoiseProto.writeVarint(out, pos, reset.code.code.toLong())
+        }
+        if (reasonBytes.isNotEmpty()) {
+            pos = NoiseProto.writeDelimitedHeader(out, pos, 2, reasonBytes.size)
+            System.arraycopy(reasonBytes, 0, out, pos, reasonBytes.size)
+        }
+        return out
     }
 
-    fun decodeReset(data: ByteArray): ServiceFrameValue.Reset {
+    internal fun decodeResetRange(data: ByteArray, start: Int, end: Int): ServiceFrameValue.Reset {
         var code = NoiseResetCode.UNSPECIFIED
         var reason = ""
-        var off = 0
-        while (off < data.size) {
-            val (fn, wt, next) = NoiseProto.readKey(data, off)
-            off = when (fn) {
+        val c = NoiseProto.Cursor(data, start, end)
+        while (c.hasRemaining()) {
+            c.readKey()
+            when (c.fieldNumber) {
                 1 -> {
-                    if (wt != NoiseProto.WIRE_VARINT) throw ProtoException("Reset.code wrong wire")
-                    val (v, n) = NoiseProto.readVarint(data, next)
-                    code = NoiseResetCode.fromCode(NoiseProto.decodeInt32(v))
-                    n
+                    if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("Reset.code wrong wire")
+                    code = NoiseResetCode.fromCode(NoiseProto.decodeInt32(c.readVarint()))
                 }
                 2 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("Reset.reason wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    reason = decodeUtf8Strict(b)
-                    n
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("Reset.reason wrong wire")
+                    reason = c.readUtf8String()
                 }
-                else -> NoiseProto.skipField(data, next, wt)
+                else -> c.skipField(c.wireType)
             }
         }
         return ServiceFrameValue.Reset(code, reason)
     }
 
+    fun decodeReset(data: ByteArray): ServiceFrameValue.Reset = decodeResetRange(data, 0, data.size)
+
     fun encodeServiceFrame(frame: ServiceFrame): ByteArray {
-        val out = ByteArrayOutputStream()
-        if (frame.streamId != 0L) out.write(NoiseProto.int64Field(1, frame.streamId))
+        val streamIdSize = if (frame.streamId != 0L) 1 + NoiseProto.varintSize(frame.streamId) else 0
         when (val v = frame.value) {
-            null -> Unit
-            is ServiceFrameValue.Request -> out.write(NoiseProto.delimitedField(2, encodeRequest(v)))
+            null -> {
+                val out = ByteArray(streamIdSize)
+                if (frame.streamId != 0L) {
+                    out[0] = (1 shl 3).toByte()
+                    NoiseProto.writeVarint(out, 1, frame.streamId)
+                }
+                return out
+            }
+            is ServiceFrameValue.BodyChunk -> {
+                val bodySize = bodyChunkSize(v)
+                val out = ByteArray(streamIdSize + NoiseProto.delimitedHeaderSize(4, bodySize) + bodySize)
+                var pos = 0
+                if (frame.streamId != 0L) {
+                    out[pos++] = (1 shl 3).toByte()
+                    pos = NoiseProto.writeVarint(out, pos, frame.streamId)
+                }
+                pos = NoiseProto.writeDelimitedHeader(out, pos, 4, bodySize)
+                writeBodyChunk(out, pos, v)
+                return out
+            }
+            is ServiceFrameValue.Request -> {
+                val inner = encodeRequest(v)
+                val out = ByteArray(streamIdSize + NoiseProto.delimitedHeaderSize(2, inner.size) + inner.size)
+                var pos = 0
+                if (frame.streamId != 0L) {
+                    out[pos++] = (1 shl 3).toByte()
+                    pos = NoiseProto.writeVarint(out, pos, frame.streamId)
+                }
+                pos = NoiseProto.writeDelimitedHeader(out, pos, 2, inner.size)
+                System.arraycopy(inner, 0, out, pos, inner.size)
+                return out
+            }
+            is ServiceFrameValue.Reset -> {
+                val inner = encodeReset(v)
+                val out = ByteArray(streamIdSize + NoiseProto.delimitedHeaderSize(5, inner.size) + inner.size)
+                var pos = 0
+                if (frame.streamId != 0L) {
+                    out[pos++] = (1 shl 3).toByte()
+                    pos = NoiseProto.writeVarint(out, pos, frame.streamId)
+                }
+                pos = NoiseProto.writeDelimitedHeader(out, pos, 5, inner.size)
+                System.arraycopy(inner, 0, out, pos, inner.size)
+                return out
+            }
             is ServiceFrameValue.Response -> throw ProtoException("Client never encodes Response")
-            is ServiceFrameValue.BodyChunk -> out.write(NoiseProto.delimitedField(4, encodeBodyChunk(v)))
-            is ServiceFrameValue.Reset -> out.write(NoiseProto.delimitedField(5, encodeReset(v)))
         }
-        return out.toByteArray()
     }
 
-    fun decodeServiceFrame(data: ByteArray): ServiceFrame {
+    internal fun decodeServiceFrameRange(data: ByteArray, start: Int, end: Int): ServiceFrame {
         var streamId = 0L
         var value: ServiceFrameValue? = null
-        var off = 0
-        while (off < data.size) {
-            val (fn, wt, next) = NoiseProto.readKey(data, off)
-            off = when (fn) {
+        val c = NoiseProto.Cursor(data, start, end)
+        while (c.hasRemaining()) {
+            c.readKey()
+            when (c.fieldNumber) {
                 1 -> {
-                    if (wt != NoiseProto.WIRE_VARINT) throw ProtoException("stream_id wrong wire")
-                    val (v, n) = NoiseProto.readVarint(data, next)
-                    streamId = v
-                    n
+                    if (c.wireType != NoiseProto.WIRE_VARINT) throw ProtoException("stream_id wrong wire")
+                    streamId = c.readVarint()
                 }
                 2 -> throw NoiseProtocolException("Unexpected request frame from server")
                 3 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("response wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    value = decodeResponse(b)
-                    n
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("response wrong wire")
+                    val len = c.readDelimitedLength()
+                    value = decodeResponseRange(data, c.pos - len, c.pos)
                 }
                 4 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("body_chunk wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    value = decodeBodyChunk(b)
-                    n
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("body_chunk wrong wire")
+                    val len = c.readDelimitedLength()
+                    value = decodeBodyChunkRange(data, c.pos - len, c.pos)
                 }
                 5 -> {
-                    if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("reset wrong wire")
-                    val (b, n) = NoiseProto.readDelimited(data, next)
-                    value = decodeReset(b)
-                    n
+                    if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("reset wrong wire")
+                    val len = c.readDelimitedLength()
+                    value = decodeResetRange(data, c.pos - len, c.pos)
                 }
-                else -> NoiseProto.skipField(data, next, wt)
+                else -> c.skipField(c.wireType)
             }
         }
         return ServiceFrame(streamId, value)
     }
 
+    fun decodeServiceFrame(data: ByteArray): ServiceFrame = decodeServiceFrameRange(data, 0, data.size)
+
     fun encodeServiceRequest(service: NoiseServiceType, payload: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream()
+        val svcSize = if (service != NoiseServiceType.DAEMON) 1 + NoiseProto.varintSize(service.code.toLong()) else 0
+        val paySize = if (payload.isNotEmpty()) NoiseProto.delimitedHeaderSize(2, payload.size) + payload.size else 0
+        val out = ByteArray(svcSize + paySize)
+        var pos = 0
         if (service != NoiseServiceType.DAEMON) {
-            out.write(NoiseProto.varintField(1, service.code.toLong()))
+            out[pos++] = (1 shl 3).toByte()
+            pos = NoiseProto.writeVarint(out, pos, service.code.toLong())
         }
         if (payload.isNotEmpty()) {
-            out.write(NoiseProto.bytesField(2, payload))
+            pos = NoiseProto.writeDelimitedHeader(out, pos, 2, payload.size)
+            System.arraycopy(payload, 0, out, pos, payload.size)
         }
-        return out.toByteArray()
+        return out
+    }
+
+    /** Fused single-allocation encoder for single-chunk BodyChunk -> ServiceFrame -> ServiceRequest -> NoiseFrame. */
+    internal fun encodeSingleBodyChunkNoiseFrame(
+        service: NoiseServiceType,
+        streamId: Long,
+        chunk: ServiceFrameValue.BodyChunk,
+    ): ByteArray? {
+        val bodySize = bodyChunkSize(chunk)
+        val streamIdSize = if (streamId != 0L) 1 + NoiseProto.varintSize(streamId) else 0
+        val frameSize = streamIdSize + NoiseProto.delimitedHeaderSize(4, bodySize) + bodySize
+        val svcSize = if (service != NoiseServiceType.DAEMON) 1 + NoiseProto.varintSize(service.code.toLong()) else 0
+        val reqSize = svcSize + if (frameSize > 0) NoiseProto.delimitedHeaderSize(2, frameSize) + frameSize else 0
+        if (reqSize > NoiseFraming.MAX_CHUNK_PAYLOAD) return null
+        val chunkId = NoiseFraming.nextChunkId()
+        val noiseHdrSize = NoiseFraming.noiseFrameHeaderSize(chunkId, 0L, 1L, reqSize)
+        val out = ByteArray(noiseHdrSize + reqSize)
+        var pos = NoiseFraming.writeNoiseFrameHeader(out, 0, chunkId, 0L, 1L, reqSize)
+        if (service != NoiseServiceType.DAEMON) {
+            out[pos++] = (1 shl 3).toByte()
+            pos = NoiseProto.writeVarint(out, pos, service.code.toLong())
+        }
+        if (frameSize > 0) {
+            pos = NoiseProto.writeDelimitedHeader(out, pos, 2, frameSize)
+            if (streamId != 0L) {
+                out[pos++] = (1 shl 3).toByte()
+                pos = NoiseProto.writeVarint(out, pos, streamId)
+            }
+            pos = NoiseProto.writeDelimitedHeader(out, pos, 4, bodySize)
+            writeBodyChunk(out, pos, chunk)
+        }
+        return out
+    }
+
+    internal fun decodeServiceResponseSlice(data: ByteArray, start: Int, end: Int): NoiseFraming.Decoder.Slice {
+        var payStart = 0
+        var payEnd = 0
+        val c = NoiseProto.Cursor(data, start, end)
+        while (c.hasRemaining()) {
+            c.readKey()
+            if (c.fieldNumber == 1) {
+                if (c.wireType != NoiseProto.WIRE_DELIMITED) throw ProtoException("ServiceResponse.payload wrong wire")
+                val len = c.readDelimitedLength()
+                payStart = c.pos - len
+                payEnd = c.pos
+            } else {
+                c.skipField(c.wireType)
+            }
+        }
+        return NoiseFraming.Decoder.Slice(data, payStart, payEnd)
     }
 
     fun decodeServiceResponse(data: ByteArray): ByteArray {
-        var payload = ByteArray(0)
-        var off = 0
-        while (off < data.size) {
-            val (fn, wt, next) = NoiseProto.readKey(data, off)
-            off = if (fn == 1) {
-                if (wt != NoiseProto.WIRE_DELIMITED) throw ProtoException("ServiceResponse.payload wrong wire")
-                val (b, n) = NoiseProto.readDelimited(data, next)
-                payload = b
-                n
-            } else {
-                NoiseProto.skipField(data, next, wt)
-            }
-        }
-        return payload
+        val slice = decodeServiceResponseSlice(data, 0, data.size)
+        return if (slice.start == slice.end) NoiseProto.EMPTY_BYTES else data.copyOfRange(slice.start, slice.end)
     }
 }
 
@@ -602,11 +991,6 @@ object NoiseXX {
         return out1 to out2
     }
 
-    private fun buildNonceIv(nonce: Long): ByteArray {
-        if (nonce < 0L) throw NoiseProtocolException("Nonce out of range")
-        return ByteBuffer.allocate(12).putInt(0).putLong(nonce).array()
-    }
-
     data class KeyPair25519(val privateKey: ByteArray, val publicKey: ByteArray)
 
     fun generateKeyPair(random: SecureRandom = SecureRandom()): KeyPair25519 {
@@ -637,9 +1021,23 @@ object NoiseXX {
     class CipherState {
         private val lock = ReentrantLock()
         private val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        private val ivBuf = ByteArray(12)
         private var key: SecretKeySpec? = null
         private var nonce = 0L
         private var poisoned = false
+
+        private fun fillNonceIv(n: Long) {
+            if (n < 0L) throw NoiseProtocolException("Nonce out of range")
+            val iv = ivBuf
+            iv[4] = (n ushr 56).toByte()
+            iv[5] = (n ushr 48).toByte()
+            iv[6] = (n ushr 40).toByte()
+            iv[7] = (n ushr 32).toByte()
+            iv[8] = (n ushr 24).toByte()
+            iv[9] = (n ushr 16).toByte()
+            iv[10] = (n ushr 8).toByte()
+            iv[11] = n.toByte()
+        }
 
         fun initializeKey(rawKey: ByteArray) = lock.withLock {
             if (poisoned) throw NoiseProtocolException("CipherState poisoned")
@@ -657,8 +1055,9 @@ object NoiseXX {
             }
             val n = nonce++
             try {
-                cipher.init(Cipher.ENCRYPT_MODE, k, GCMParameterSpec(128, buildNonceIv(n)))
-                cipher.updateAAD(ad)
+                fillNonceIv(n)
+                cipher.init(Cipher.ENCRYPT_MODE, k, GCMParameterSpec(128, ivBuf))
+                if (ad.isNotEmpty()) cipher.updateAAD(ad)
                 cipher.doFinal(plaintext)
             } catch (e: Exception) {
                 poisoned = true
@@ -675,8 +1074,9 @@ object NoiseXX {
             }
             val n = nonce++
             try {
-                cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, buildNonceIv(n)))
-                cipher.updateAAD(ad)
+                fillNonceIv(n)
+                cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, ivBuf))
+                if (ad.isNotEmpty()) cipher.updateAAD(ad)
                 cipher.doFinal(ciphertext)
             } catch (e: Exception) {
                 poisoned = true
@@ -927,8 +1327,13 @@ class NoiseTransport(
     ): List<ByteArray> = lock.withLock {
         check(!dead) { "NoiseTransport is dead" }
         try {
-            val frame = ServiceFrame(streamId, ServiceFrameValue.BodyChunk(data, endBody))
-            encryptFrameLocked(service, frame)
+            val chunk = ServiceFrameValue.BodyChunk(data, endBody)
+            val single = NoiseEnvelope.encodeSingleBodyChunkNoiseFrame(service, streamId, chunk)
+            if (single != null) {
+                listOf(sendCipher.encryptWithAd(emptyAd, single))
+            } else {
+                encryptFrameLocked(service, ServiceFrame(streamId, chunk))
+            }
         } catch (e: Exception) {
             dead = true
             throw e
@@ -955,10 +1360,10 @@ class NoiseTransport(
         check(!dead) { "NoiseTransport is dead" }
         try {
             val plain = recvCipher.decryptWithAd(emptyAd, ciphertext)
-            val reassembled = decoder.decode(plain) ?: return null
-            val payload = NoiseEnvelope.decodeServiceResponse(reassembled)
-            if (payload.isEmpty()) throw NoiseProtocolException("Empty ServiceResponse payload")
-            NoiseEnvelope.decodeServiceFrame(payload)
+            val reassembled = decoder.decodeSlice(plain) ?: return null
+            val payload = NoiseEnvelope.decodeServiceResponseSlice(reassembled.data, reassembled.start, reassembled.end)
+            if (payload.start == payload.end) throw NoiseProtocolException("Empty ServiceResponse payload")
+            NoiseEnvelope.decodeServiceFrameRange(payload.data, payload.start, payload.end)
         } catch (e: Exception) {
             dead = true
             throw e
@@ -969,6 +1374,10 @@ class NoiseTransport(
         val frameBytes = NoiseEnvelope.encodeServiceFrame(frame)
         val reqBytes = NoiseEnvelope.encodeServiceRequest(service, frameBytes)
         val protoFrames = NoiseFraming.encodeNoiseFrames(reqBytes)
-        return protoFrames.map { sendCipher.encryptWithAd(emptyAd, it) }
+        return if (protoFrames.size == 1) {
+            listOf(sendCipher.encryptWithAd(emptyAd, protoFrames[0]))
+        } else {
+            protoFrames.map { sendCipher.encryptWithAd(emptyAd, it) }
+        }
     }
 }

@@ -12,7 +12,7 @@ Supports **Android 9 (API 28) and later** (since `v0.3.0`; `v0.1.0` and `v0.2.0`
 | `media-rtc` | Realtime voice, H.264 video reception, two-way Opus calls, 16/24/48 kHz audio engine, Avatar sync, `sound.play` | Pulls the matching version of `core` |
 | `wakeword` | "Hey Muse" wake-word inference, 16/24/48 kHz input, pre-roll buffer | Standalone |
 
-`media-rtc` (`libmuse_opus.so`, Xiph libopus 1.5.2) and `wakeword` (`libmuse_wakeword.so`, Meta's "Hey Muse" model) bundle prebuilt JNI libraries for `armeabi-v7a` and `arm64-v8a`. Consumer apps do not need an NDK toolchain.
+`media-rtc` (`libmuse_opus.so`, Xiph libopus 1.5.2) and `wakeword` (`libmuse_wakeword.so`, Japanese and English "Hey Muse" wake-word model) bundle prebuilt JNI libraries for `armeabi-v7a` and `arm64-v8a`. Consumer apps do not need an NDK toolchain.
 
 ## Install
 

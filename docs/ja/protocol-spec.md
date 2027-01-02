@@ -48,4 +48,4 @@
 - **音声通話**: 通話専用セッション（`registerDevice = false`, `appId = "hatch-web"`）上で `POST /voice/realtime?call_id=<uuid>` を開く。`hatch.voice.session` 受信で準備完了とし、要求した `thread_id` と異なる場合は拒否する。送信音声は 24 kHz モノラル PCM16LE（1 フレーム最大 960 サンプル＝40 ms）。半二重では再生終了後 `出力遅延 + 200 ms + 入力遅延`（各遅延は最大 2000 ms）までマイク入力をゲートする。
 - **映像通話**: `GET /voice/calls/media-endpoint` と `POST /voice/calls/join`（Thrift Compact + SRTP `AES_CM_128_HMAC_SHA1_80`）の後、通知された IP と DNS 解決アドレスに対して UDP / TCP（RFC 4571）で ICE-lite 接続を張り、Opus（PT 111, 48 kHz, 20 ms, 32 kbps）と H.264（PT 127）を送受信する。
 - **通話終了**: どの終了理由でも `POST /voice/end-call` を送り、HTTP 2xx かつ `ok == true` かつ `result.ok == true` の二重確認をもって受理完了とする。
-- **ウェイクワード**: 24 kHz 入力を 16 kHz に変換して `hey_muse.pte` で推論し、検出時は直前 1 秒のプリロール音声を通話冒頭で最大 3 倍速キャッチアップ送信する。プリロール後に 5 秒間発話がなければ `no_speech` で終了する。
+- **ウェイクワード**: 24 kHz 入力を 16 kHz に変換して既定の日英対応モデル（`hey_muse_ja_en.pte`、`hey_muse.pte` と入出力・状態契約互換）で推論し、検出時は直前 1 秒のプリロール音声を通話冒頭で最大 3 倍速キャッチアップ送信する。プリロール後に 5 秒間発話がなければ `no_speech` で終了する。

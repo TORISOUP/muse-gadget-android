@@ -27,12 +27,16 @@
 | `pair`、`--timeout`、`--force`、`info`、`unpair` | `AndroidBlePairingServer.start`、`GadgetStateStore.loadOrCreateIdentity`、`loadPairing`、`unpairIfOwner`。広告・権限・名前の復元は Android の制約を受ける。 |
 | `run`、`--run-as`、`--verbose` | `GadgetService` と登録した `Command`。実行権限はアプリの UID。プロセスのユーザー変更や Linux サービス起動は行わない。状態は `ServiceEvent` で受け取る。 |
 | `doctor` | `checkCredentials`、`diagnose`、`checkAudio`、`WakeWordDetector.selfCheck`。OS のサービスマネージャーの代わりにアプリでサービスの稼働を確認する。 |
-| `chat`、`send-user-msg`、`--session-id`、`--wait`、`--image` | `subscribeChat`、`LiveUsers`、`LiveReplies`、`MuseTurn`、`sendAndWait`。端末の編集・描画・履歴スクロールは利用アプリで実装する。 |
+| `chat`、`send-user-msg`、`--session-id`、`--wait`、`--image` | `subscribeChat`、`LiveUsers`、`LiveReplies`、`MuseTurn`、`sendAndWait`。本文の前後の空白、タブ、Unicode 空白、結合制御文字（ZWNJ・ZWJ）はそのまま送る。端末の編集・描画・履歴スクロールは利用アプリで実装する。 |
 | `voice-call`、`--vm-id`、`--app-id`、`--thread-id` | `withCallSession`、`RealtimeVoiceCall`、`RealtimeVideoCall`。VM は完全一致で選ぶ。 |
 | `--live`、`--in-wav`、`--out-wav`、`--full-duplex`、`--mic-threshold`、`--mic-stats`、`--idle-timeout`、`--overall-timeout` | `AndroidMic24kCapture`、`AndroidPcm24kTrack`、`WavAudio`、各通話の引数。閾値の統計は音声通話で取得する。 |
 | `--wake-word`、`--wake-model`、`--wake-sensitivity`、`--wake-timeout` | `WakeWordDetector`、`listenForCalls`。起動語を使わない場合は検出器を起動しない。 |
 | `--video-out`、`--video-player` | `VideoStream`、`VideoOutputs`、`AndroidH264SurfaceDecoder`。外部プレイヤーの生成・回収は行わない。 |
 | Linux の例と ESP32 | 外部リングの HTTP 受信とコマンド監査のサンプルは各利用アプリの処理。投稿は `sendChat`、許可判定は `Command` のハンドラーで行う。ESP32 のチャット・効果音・アバター・起動語などの通信とデータ形式を追跡する。 |
+| ESP32 のアバター表示 | Android では `AvatarSync` が静止画とクリップを同期し、`AvatarAssets` で利用アプリにファイルを渡す。描画と再生制御はアプリが担う。ESP32 では音量のドラッグ中やタイルの移動中、アバター画面を離れている間はデコードを一時停止する。LVGL の画面更新中に同じフレームを保持する処理と、解放後の PSRAM 容量に応じたデコードの再試行も ESP32 固有。 |
+| ESP32 の最新返信画面 | 円形・矩形パネルに合わせたタイトル、本文のスクロール領域、新着返信ボタンの配置は ESP32 固有。Android では利用アプリが返信画面を構成する。 |
+
+Linux の `LiveAudio` は録音キューに最新の 8 フレームを残し、同じ読み取りループ内で連番が飛んだ分を終了時に報告する。Android の `AndroidMic24kCapture` は `AudioRecord` から直接読み取るため、このキューの欠落数は取得しない。起動語検出後の `PreRollFrameBuffer` は読み取りが遅れても順序を保ち、上限を超えるライブ入力は `WakeWordBacklogException` で通知する。検出前の古い音声の破棄やリセット時の未読分は対象外。
 
 MCU の中継、別製品のスマホアプリ、ボードごとの入出力・描画、OS ごとのインストール手順やサービス定義は配布する AAR に含めない。VM のデータに対する HTTP 要求と、Android 端末のファイル操作は別の権限を持つ。
 
@@ -77,6 +81,7 @@ uv run --frozen --project tools/interop python tools/interop/contracts.py $env:M
 
 - `linux_reference.py` で公式 Service の VM 起動間隔、所有者交代、再試行、接続アプリ ID を照合する。公式 `LiveUsers` と `LiveReplies` の購読結果を投稿ごとに比較し、公式 `VideoCall.run` を同じ模擬メディアサーバーに接続する。
 - `voice_peer.py` で通話の指定先、準備応答、入力保留、音声と字幕の順序、通話終了とストリームの読み切りを検証する。会話先が違う場合や準備前に停止した場合も同じ応答を公式 `VoiceCall.run` に渡して比較する。
+- Linux の `Voice downlink PCM` は、受信した PCM と再生キューに入った PCM を区別するデバッグログ。通信形式と再生条件は変わらないため、Android では音声の再生結果を照合し、ログ用の集計は移植しない。
 - `chat_peer.py` で親 ID のないメインの応答、新規スレッド作成、履歴照合中の追加応答、WAV と画像の送信、TTS の HTTP 404 時の切り替えを検証する。`sendAndWait` の送信状態、部分回答、空回答、タスク失敗、VM 側の履歴ページ・範囲取得・分割アップロードも確認する。2 MiB の音声・画像はそれぞれ 16 KiB 以下の断片から復元し、送信前のデータと比較する。追質問と過去ターンの除外は上流 Python とイベントごとに照合する。
 - `avatar_peer.py` で Range 応答の欠落・不一致、サイズ超過、転送途中の変更が既存ファイルと更新番号を上書きしないことを確認する。
 - `video_peer.py` で TCP と UDP の接続、接続中の中止、切断要求、キャンセル、相手の BYE、無音による終了を検証する。各通話についてメディアの解放と終了要求の回数を確認する。
@@ -94,7 +99,7 @@ uv run --frozen --project tools/interop python scripts/build_opus.py
 uv run --frozen --project tools/interop python scripts/build_wakeword.py --commit $sha
 ```
 
-`licenses/` 内の同梱文書も比較し、モデル変更時には `esp32/components/muse_wakeword/models/ATTRIBUTION.md` の変更を反映する。
+`build_wakeword.py` は上流 `esp32/components/muse_wakeword/models/hey_muse.pte` の SHA-256 と入出力・6 状態・フロントエンド・ExecuTorch 版の契約一致を検査したうえで、Android 同梱の日英対応モデル（`native/wakeword/models/hey_muse_ja_en.pte`）を `libmuse_wakeword.so` に埋め込む。上流の英語専用モデル重み・帰属文書（`esp32/components/muse_wakeword/models/*`）は除外対象とし、上流の重み更新時に `hey_muse_ja_en.pte` や `licenses/wakeword/ATTRIBUTION.md` を上流ファイルで上書きしない。ランナー契約や ExecuTorch 版が変更された場合は `tools/wakeword_training/` で日英モデルを再エクスポートまたは再学習し、`licenses/wakeword/ATTRIBUTION.md`・`THIRD_PARTY_NOTICES.md` と両 ABI の `.so` を更新する。
 再生成後は上の検証を再実行する。端末での録音・再生・デコード・BLE 通知と実際の検出精度は JVM テストの対象外。
 
 ## 発行前の確認

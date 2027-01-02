@@ -339,6 +339,81 @@ class VideoStreamTest {
         }
     }
 
+    @Test fun speechArrivingDuringBargeInReemitsSpeakingTrue() = runBlocking {
+        val link = jp.nuits.muse.protocol.LinkSession(
+            "localhost", "vm", "tok",
+            jp.nuits.muse.protocol.DeviceDescription("gadget-112233", "Test", "1"),
+        )
+        val sinkH264 = object : VideoH264Sink {
+            override val needsKeyframe = false
+            override fun writeUnit(accessUnit: ByteArray, size: Pair<Int, Int>?) {}
+        }
+        val speaking = mutableListOf<Boolean>()
+        val call = RealtimeVideoCall(link, "gadget-112233", sinkH264, onEvent = {
+            if (it is VideoCallEvent.AudioLevel) speaking += it.speaking
+        })
+        val audible48k = ByteArray(3840) { if (it % 2 == 0) 0 else 20 }
+        val quiet48k = ByteArray(7680)
+        var writes = 0
+        val audioSink = object : jp.nuits.muse.protocol.VoicePcmSink {
+            override val queueCapacityBytes = 1920 * 8
+            override var queuedBytes = 0
+            override fun writePcm(pcm: ByteArray): Int {
+                writes++
+                if (writes == 2) {
+                    runBlocking { call.bargeIn() }
+                    call.onInboundAudio48k(audible48k)
+                }
+                queuedBytes += pcm.size
+                return queuedBytes
+            }
+            override fun flushPcm() = queuedBytes.also { queuedBytes = 0 }
+        }
+        RealtimeVideoCall::class.java.getDeclaredField("sinkRef").apply { isAccessible = true }.set(call, audioSink)
+        call.onInboundAudio48k(audible48k)
+        call.onInboundAudio48k(quiet48k)
+        val playJob = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { call.play(audioSink, live = true) }
+        try {
+            kotlinx.coroutines.withTimeout(2_000L) {
+                while (speaking.size < 3) kotlinx.coroutines.delay(5L)
+            }
+            assertEquals(listOf(true, false, true), speaking.take(3))
+        } finally {
+            playJob.cancel()
+            playJob.join()
+        }
+    }
+
+    @Test fun videoCallReadsInputLatencyDynamically() {
+        val link = jp.nuits.muse.protocol.LinkSession(
+            "localhost", "vm", "tok",
+            jp.nuits.muse.protocol.DeviceDescription("gadget-112233", "Test", "1"),
+        )
+        val sinkH264 = object : VideoH264Sink {
+            override val needsKeyframe = false
+            override fun writeUnit(accessUnit: ByteArray, size: Pair<Int, Int>?) {}
+        }
+        var reportedLatency = 0L
+        var throwOnRead = false
+        val source = object : VoicePcmSource {
+            override val inputLatencyMs: Long
+                get() {
+                    if (throwOnRead) throw IllegalStateException("unavailable")
+                    return reportedLatency
+                }
+            override suspend fun nextFrame(): ByteArray? = null
+        }
+        val call = RealtimeVideoCall(link, "gadget-112233", sinkH264)
+        call.bindInputLatency(source)
+        assertEquals(0L, call.currentInputLatencyMs())
+        reportedLatency = 180L
+        assertEquals(180L, call.currentInputLatencyMs())
+        reportedLatency = 5_000L
+        assertEquals(jp.nuits.muse.protocol.RealtimeVoiceCall.MAX_DEVICE_LATENCY_MS, call.currentInputLatencyMs())
+        throwOnRead = true
+        assertEquals(0L, call.currentInputLatencyMs())
+    }
+
     @Test fun rtpRejectsMalformedExtensionAndPaddingAndStapADropsWholeUnit() {
         // Extension header truncated (< 4 bytes) and extension body overflowing packet
         val shortExt = ByteArray(14).also { it[0] = 0x90.toByte() }

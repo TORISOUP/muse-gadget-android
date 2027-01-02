@@ -12,7 +12,7 @@ Wi-Fi 経由で Muse VM へ直接接続する Android ガジェット向けの K
 | `media-rtc` | リアルタイム音声、H.264 映像受信、Opus 双方向通話、16/24/48 kHz 音声入出力、アバター同期、`sound.play` | 同じ版の `core` を自動取得 |
 | `wakeword` | 「Hey Muse」推論、16/24/48 kHz 入力、プリロール保持 | 単独で利用可能 |
 
-`media-rtc`（`libmuse_opus.so`：Xiph libopus 1.5.2）と `wakeword`（`libmuse_wakeword.so`：Meta Hey Muse モデル）は `armeabi-v7a` と `arm64-v8a` のビルド済み JNI を同梱しています。利用アプリ側での JNI ビルドは不要です。
+`media-rtc`（`libmuse_opus.so`：Xiph libopus 1.5.2）と `wakeword`（`libmuse_wakeword.so`：日英対応「Hey Muse」モデル）は `armeabi-v7a` と `arm64-v8a` のビルド済み JNI を同梱しています。利用アプリ側での JNI ビルドは不要です。
 
 ## 導入
 

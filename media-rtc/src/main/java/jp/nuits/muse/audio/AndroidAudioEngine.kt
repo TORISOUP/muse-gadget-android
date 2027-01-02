@@ -260,7 +260,9 @@ class CapturedPcmFrame(
     val autoGainScale: Double = 1.0,
     val captureEndElapsedMs: Long? = null,
     val earliestStartElapsedMs: Long? = captureEndElapsedMs?.let {
-        it - pcm24k.size.toLong() * 1000 / (RealtimeVoiceCall.SAMPLE_RATE * 2)
+        val bytes = if (pcm24k.isNotEmpty()) pcm24k.size else nativePcm.size
+        val rate = if (pcm24k.isNotEmpty()) RealtimeVoiceCall.SAMPLE_RATE else nativeSampleRate
+        it - bytes.toLong() * 1000 / (rate * 2)
     },
 )
 
@@ -352,6 +354,7 @@ class AndroidMic24kCapture(
         val decimator: Pcm48To24Downsampler?,
         val upsampler: Pcm16To24?,
         val clock: CaptureClock,
+        var resamplerActive: Boolean = false,
     )
 
     private val startMutex = Mutex()
@@ -465,8 +468,12 @@ class AndroidMic24kCapture(
     /**
      * Reads the next 40 ms frame, returning both the conditioned native-rate PCM (for direct
      * 16/24/48 kHz wake-word detection) and the 24 kHz PCM for calls.
+     *
+     * When [produce24k] is `false`, 24 kHz generation is skipped across all capture rates and
+     * [CapturedPcmFrame.pcm24k] is empty so standby monitoring never runs unused resampling.
+     * Switching back to `produce24k = true` resets resampler state cleanly before resuming.
      */
-    suspend fun nextCapturedFrame(): CapturedPcmFrame = withContext(Dispatchers.IO) {
+    suspend fun nextCapturedFrame(produce24k: Boolean = true): CapturedPcmFrame = withContext(Dispatchers.IO) {
         val session = openOrGetSession()
         if (session.record.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IOException("Microphone stopped")
         val frame = ByteArray(session.readBytes)
@@ -480,7 +487,14 @@ class AndroidMic24kCapture(
         session.conditioner.processInPlace(nativeBytes)
         val gainScale = session.conditioner.lastFrameAutoGainScale
         lastFrameAutoGainScale = gainScale
-        val pcm24k = session.decimator?.feed(nativeBytes) ?: session.upsampler?.feed(nativeBytes) ?: nativeBytes
+        val (pcm24k, active) = producePcm24k(
+            nativeBytes = nativeBytes,
+            produce24k = produce24k,
+            decimator = session.decimator,
+            upsampler = session.upsampler,
+            wasActive = session.resamplerActive,
+        )
+        session.resamplerActive = active
         CapturedPcmFrame(
             pcm24k = pcm24k,
             nativePcm = nativeBytes,
@@ -491,7 +505,7 @@ class AndroidMic24kCapture(
         )
     }
 
-    override suspend fun nextFrame(): ByteArray = nextCapturedFrame().pcm24k
+    override suspend fun nextFrame(): ByteArray = nextCapturedFrame(produce24k = true).pcm24k
 
     @Synchronized
     override fun close() {
@@ -505,6 +519,28 @@ class AndroidMic24kCapture(
     }
 
     companion object {
+        private val EMPTY_PCM = ByteArray(0)
+
+        internal fun producePcm24k(
+            nativeBytes: ByteArray,
+            produce24k: Boolean,
+            decimator: Pcm48To24Downsampler?,
+            upsampler: Pcm16To24?,
+            wasActive: Boolean,
+        ): Pair<ByteArray, Boolean> {
+            if (!produce24k) return EMPTY_PCM to false
+            return when {
+                decimator != null -> {
+                    if (!wasActive) decimator.reset()
+                    decimator.feed(nativeBytes) to true
+                }
+                upsampler != null -> {
+                    if (!wasActive) upsampler.reset()
+                    upsampler.feed(nativeBytes) to true
+                }
+                else -> nativeBytes to true
+            }
+        }
         /**
          * The rate the device's microphone runs at for [audioSource], read from Android's recording
          * configuration (API 29+) by opening it for a moment. Null when it cannot be told. Call it

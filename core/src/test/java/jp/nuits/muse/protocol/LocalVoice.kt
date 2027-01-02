@@ -59,6 +59,23 @@ internal fun exerciseVoice(p: JSONObject): JSONObject = runBlocking {
                 }
             }
             val cancel = CompletableDeferred<Unit>()
+            val turnListener = if (name == "stopped-input") object : VoiceTurnListener {
+                override fun onInputCommitted(turn: VoiceTurn) {
+                    events.put("committed:${turn.itemId}:${turn.submissionMessageId}")
+                    call.stopInput()
+                }
+                override fun onPlaybackCompleted(turn: VoiceTurn) {
+                    events.put("completed:${turn.itemId}:${turn.submissionMessageId}")
+                    call.requestHangup("turn_done")
+                }
+            } else null
+            val speechListener = object : UserSpeechListener {
+                override fun onSpeechSuppressed(itemId: String) { events.put("caller-suppressed:$itemId") }
+                override fun onSpeechStarted(itemId: String) { events.put("caller-started:$itemId") }
+                override fun onSpeechStopped(itemId: String) { events.put("caller-stopped:$itemId") }
+                override fun onTranscriptDelta(itemId: String, text: String) { events.put("caller-delta:$itemId:$text") }
+                override fun onTranscriptDone(itemId: String, text: String) { events.put("caller-done:$itemId:$text") }
+            }
             call = RealtimeVoiceCall(
                 link, name, threadId = spec.opt("thread") as? String,
                 screen = name == "side", collectMicStats = true,
@@ -75,6 +92,8 @@ internal fun exerciseVoice(p: JSONObject): JSONObject = runBlocking {
                     check(id == end.getString("call_id"))
                     result.put("retry", end)
                 },
+                turnListener = turnListener,
+                userSpeechListener = speechListener,
             ) { event ->
                 if (event is VoiceCallEvent.Ready) {
                     if (name == "cancel") cancel.complete(Unit)

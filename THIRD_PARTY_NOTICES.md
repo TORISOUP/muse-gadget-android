@@ -27,7 +27,8 @@ patent license references.
 ## wakeword
 
 `libmuse_wakeword.so` for armeabi-v7a and arm64-v8a incorporates the SDK's
-runner, resampler and unmodified `hey_muse.pte`. The Android bridge adds
+runner and resampler with the bundled Japanese and English wake-word model
+(`native/wakeword/models/hey_muse_ja_en.pte`). The Android bridge adds
 cutoff selection and window score reporting around the upstream runner. See
 `wakeword/ATTRIBUTION.md` for the model training data credits.
 

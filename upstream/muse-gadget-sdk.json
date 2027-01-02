@@ -1,9 +1,9 @@
 {
   "repo": "https://github.com/meta/muse-gadget-sdk.git",
   "branch": "main",
-  "baselineCommit": "78ae4c3dacc064ba5125db3628674cc7213da164",
-  "baselineCommitDate": "2026-12-30T00:15:25-08:00",
-  "baselineSubject": "linux: let full-duplex video calls stop during buffered microphone input (#1012)",
+  "baselineCommit": "e33738cba5da26c05eba12044bfd35becef9229a",
+  "baselineCommitDate": "2027-01-01T12:10:15-08:00",
+  "baselineSubject": "linux: summarize voice downlink PCM in debug logs (#1055)",
   "scopeRules": [
     {
       "patterns": [
@@ -14,6 +14,19 @@
       "kotlinTargets": [
         "media-rtc/src/main/java/jp/nuits/muse/rtc"
       ]
+    },
+    {
+      "patterns": [
+        "linux/src/musegadget/voice_audio.py"
+      ],
+      "category": "in_scope",
+      "kotlinTargets": [
+        "media-rtc/src/main/java/jp/nuits/muse/audio",
+        "media-rtc/src/main/java/jp/nuits/muse/protocol",
+        "media-rtc/src/main/java/jp/nuits/muse/rtc",
+        "wakeword/src/main/java/jp/nuits/muse/wakeword"
+      ],
+      "note": "Review direct AudioRecord reads and triggered buffering separately from the Linux callback queue."
     },
     {
       "patterns": [
@@ -30,6 +43,14 @@
     },
     {
       "patterns": [
+        "esp32/components/muse_wakeword/models/*"
+      ],
+      "category": "excluded",
+      "kotlinTargets": [],
+      "note": "Android embeds native/wakeword/models/hey_muse_ja_en.pte and licenses/wakeword/ATTRIBUTION.md; do not overwrite them with upstream English-only model files."
+    },
+    {
+      "patterns": [
         "esp32/components/muse_wakeword/**/*",
         "linux/wakeword/**/*",
         "linux/src/musegadget/wakeword*.py"
@@ -39,7 +60,8 @@
         "scripts/build_wakeword.py",
         "native/wakeword",
         "wakeword/src/main",
-        "licenses/wakeword"
+        "licenses/wakeword",
+        "tools/wakeword_training"
       ]
     },
     {
@@ -56,7 +78,8 @@
       "category": "review_test",
       "kotlinTargets": [
         "tools/interop",
-        "media-rtc/src/test"
+        "media-rtc/src/test",
+        "wakeword/src/test"
       ]
     },
     {
