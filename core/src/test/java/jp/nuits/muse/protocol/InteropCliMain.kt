@@ -98,7 +98,7 @@ private class Interop {
                     fun receipt() = ChatReceipt(step.getString("ack"), "side", isThread = true)
                     var changes = emptyList<TurnEvent>()
                     when (step.getString("op")) {
-                        "open" -> turn = MuseTurn("side", ownsChat = true, replayScope = scope,
+                        "open" -> turn = MuseTurn("side", ownsChat = step.optBoolean("owns_chat", true), replayScope = scope,
                             ignoreParentlessForMs = step.optLong("ignore"))
                         "event" -> changes = turn.feed(step.getJSONObject("value"))
                         "abandon" -> turn.abandonReply(step.getString("message_id"))

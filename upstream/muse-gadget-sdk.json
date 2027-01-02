@@ -1,9 +1,9 @@
 {
   "repo": "https://github.com/meta/muse-gadget-sdk.git",
   "branch": "main",
-  "baselineCommit": "9fd0eb4691110288df818312249209199a854a04",
-  "baselineCommitDate": "2027-01-01T06:18:47-08:00",
-  "baselineSubject": "linux: preserve whitespace in terminal chat messages (#1051)",
+  "baselineCommit": "e33738cba5da26c05eba12044bfd35becef9229a",
+  "baselineCommitDate": "2027-01-01T12:10:15-08:00",
+  "baselineSubject": "linux: summarize voice downlink PCM in debug logs (#1055)",
   "scopeRules": [
     {
       "patterns": [
