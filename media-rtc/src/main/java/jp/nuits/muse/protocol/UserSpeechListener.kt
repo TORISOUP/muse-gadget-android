@@ -51,7 +51,7 @@ internal class UserSpeech(private val listener: UserSpeechListener, private val 
                 val item = items.getOrPut(id) { Item() }
                 if (item.stopped) return
                 item.stopped = true
-                listener.onSpeechStopped(id)
+                if (item.started) listener.onSpeechStopped(id)
             }
             "conversation.item.input_audio_transcription.delta" -> {
                 val text = event.opt("delta") as? String

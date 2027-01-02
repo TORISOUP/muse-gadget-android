@@ -114,7 +114,10 @@ class Pcm24To48Upsampler {
 /** 48 kHz -> 24 kHz Hann-windowed low-pass FIR decimator matching muse-gadget-sdk voice_audio.py. */
 class Pcm48To24Downsampler {
     companion object {
-        private val TAPS: DoubleArray = run {
+        private const val HISTORY = 64
+        private const val HISTORY_MASK = HISTORY - 1
+
+        internal val TAPS: DoubleArray = run {
             val count = 64
             val cutoff = 0.45
             val mid = (count - 1) / 2.0
@@ -130,38 +133,51 @@ class Pcm48To24Downsampler {
         }
     }
 
-    private val history = DoubleArray(TAPS.size - 1)
+    // Mirrored ring buffer (2 * HISTORY) avoids per-frame intermediate allocations and inner wrap checks.
+    private val history = DoubleArray(HISTORY * 2)
+    private var writeIndex = 0
     private var parity = 1
+
+    fun reset() {
+        history.fill(0.0)
+        writeIndex = 0
+        parity = 1
+    }
 
     fun feed(pcm48kLe: ByteArray): ByteArray {
         require(pcm48kLe.size % 2 == 0) { "Expected whole PCM16LE samples" }
         val count = pcm48kLe.size / 2
         if (count <= 0) return ByteArray(0)
-        val inBuf = ByteBuffer.wrap(pcm48kLe).order(ByteOrder.LITTLE_ENDIAN)
-        val combined = DoubleArray(history.size + count)
-        System.arraycopy(history, 0, combined, 0, history.size)
-        for (i in 0 until count) {
-            combined[history.size + i] = inBuf.short.toDouble()
-        }
-        val outList = ShortArray((count + 1) / 2)
-        var outCount = 0
-        var i = parity
-        while (i < count) {
-            var acc = 0.0
-            for (t in TAPS.indices) {
-                acc += combined[i + t] * TAPS[t]
+        val outSamples = (count + 1 - parity) ushr 1
+        val outBytes = ByteArray(outSamples * 2)
+        val hist = history
+        val taps = TAPS
+        var inPos = 0
+        var outPos = 0
+        var slot = writeIndex
+        var p = parity
+        repeat(count) {
+            val lo = pcm48kLe[inPos].toInt() and 0xFF
+            val hi = pcm48kLe[inPos + 1].toInt() shl 8
+            inPos += 2
+            val sample = (lo or hi).toShort().toDouble()
+            hist[slot] = sample
+            hist[slot + HISTORY] = sample
+            slot = (slot + 1) and HISTORY_MASK
+            if (p == 0) {
+                var acc = 0.0
+                for (t in 0 until HISTORY) {
+                    acc += hist[slot + t] * taps[t]
+                }
+                val s = round(acc).toInt().coerceIn(-32768, 32767)
+                outBytes[outPos] = (s and 0xFF).toByte()
+                outBytes[outPos + 1] = ((s ushr 8) and 0xFF).toByte()
+                outPos += 2
             }
-            outList[outCount++] = round(acc).toInt().coerceIn(-32768, 32767).toShort()
-            i += 2
+            p = p xor 1
         }
-        parity = i - count
-        System.arraycopy(combined, count, history, 0, history.size)
-
-        val outBytes = ByteArray(outCount * 2)
-        val outBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
-        for (j in 0 until outCount) {
-            outBuf.putShort(outList[j])
-        }
+        writeIndex = slot
+        parity = p
         return outBytes
     }
 }

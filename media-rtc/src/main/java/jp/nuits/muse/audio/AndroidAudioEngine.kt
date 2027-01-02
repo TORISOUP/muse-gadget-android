@@ -68,7 +68,6 @@ internal class LatencyMeter(private val fallbackMs: Long, private val everyMs: L
     }
 
     companion object {
-        private val EMPTY_PCM = ByteArray(0)
         /** Frames from [laterFrame] back to [frame], in ms at [rate]. */
         fun framesMs(laterFrame: Long, frame: Long, rate: Int) = (laterFrame - frame) * 1000 / rate
     }
@@ -335,7 +334,7 @@ class AndroidMic24kCapture(
         val decimator: Pcm48To24Downsampler?,
         val upsampler: Pcm16To24?,
         val clock: CaptureClock,
-        var upsamplerActive: Boolean = false,
+        var resamplerActive: Boolean = false,
     )
 
     private val startMutex = Mutex()
@@ -449,19 +448,12 @@ class AndroidMic24kCapture(
     /**
      * Reads the next 40 ms frame, returning both the conditioned native-rate PCM (for direct
      * 16/24/48 kHz wake-word detection) and the 24 kHz PCM for calls.
-     */
-    suspend fun nextCapturedFrame(): CapturedPcmFrame = nextCapturedFrame(produce24k = true)
-
-    /**
-     * Reads the next 40 ms frame, returning both the conditioned native-rate PCM (for direct
-     * 16/24/48 kHz wake-word detection) and the 24 kHz PCM for calls.
      *
-     * When [produce24k] is `false` on a 16 kHz native microphone, the 16->24 kHz FIR upsampler is
-     * skipped and [CapturedPcmFrame.pcm24k] is empty so standby wake-word monitoring does not burn
-     * CPU generating unused 24 kHz audio. Switching back to `produce24k = true` resets filter state
-     * cleanly before resuming.
+     * When [produce24k] is `false`, 24 kHz generation is skipped across all capture rates and
+     * [CapturedPcmFrame.pcm24k] is empty so standby monitoring never runs unused resampling.
+     * Switching back to `produce24k = true` resets resampler state cleanly before resuming.
      */
-    suspend fun nextCapturedFrame(produce24k: Boolean): CapturedPcmFrame = withContext(Dispatchers.IO) {
+    suspend fun nextCapturedFrame(produce24k: Boolean = true): CapturedPcmFrame = withContext(Dispatchers.IO) {
         val session = openOrGetSession()
         if (session.record.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IOException("Microphone stopped")
         val frame = ByteArray(session.readBytes)
@@ -475,20 +467,14 @@ class AndroidMic24kCapture(
         session.conditioner.processInPlace(nativeBytes)
         val gainScale = session.conditioner.lastFrameAutoGainScale
         lastFrameAutoGainScale = gainScale
-        val pcm24k = when {
-            session.decimator != null -> session.decimator.feed(nativeBytes)
-            session.upsampler != null -> if (produce24k) {
-                if (!session.upsamplerActive) {
-                    session.upsampler.reset()
-                    session.upsamplerActive = true
-                }
-                session.upsampler.feed(nativeBytes)
-            } else {
-                session.upsamplerActive = false
-                EMPTY_PCM
-            }
-            else -> nativeBytes
-        }
+        val (pcm24k, active) = producePcm24k(
+            nativeBytes = nativeBytes,
+            produce24k = produce24k,
+            decimator = session.decimator,
+            upsampler = session.upsampler,
+            wasActive = session.resamplerActive,
+        )
+        session.resamplerActive = active
         CapturedPcmFrame(
             pcm24k = pcm24k,
             nativePcm = nativeBytes,
@@ -514,6 +500,27 @@ class AndroidMic24kCapture(
 
     companion object {
         private val EMPTY_PCM = ByteArray(0)
+
+        internal fun producePcm24k(
+            nativeBytes: ByteArray,
+            produce24k: Boolean,
+            decimator: Pcm48To24Downsampler?,
+            upsampler: Pcm16To24?,
+            wasActive: Boolean,
+        ): Pair<ByteArray, Boolean> {
+            if (!produce24k) return EMPTY_PCM to false
+            return when {
+                decimator != null -> {
+                    if (!wasActive) decimator.reset()
+                    decimator.feed(nativeBytes) to true
+                }
+                upsampler != null -> {
+                    if (!wasActive) upsampler.reset()
+                    upsampler.feed(nativeBytes) to true
+                }
+                else -> nativeBytes to true
+            }
+        }
         /**
          * The rate the device's microphone runs at for [audioSource], read from Android's recording
          * configuration (API 29+) by opening it for a moment. Null when it cannot be told. Call it

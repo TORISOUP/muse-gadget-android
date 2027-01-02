@@ -72,6 +72,13 @@ class UserSpeechListenerTest {
         assertEquals(listOf("done:a:", "done:b:"), heard)
     }
 
+    @Test fun unstartedSpeechStopIsNotEmittedAndPreventsReorderedStart() {
+        feed("input_audio_buffer.speech_stopped", "item_id" to "orphan")
+        feed("input_audio_buffer.speech_started", "item_id" to "orphan")
+        feed("$transcription.completed", "item_id" to "orphan", "transcript" to "text")
+        assertEquals(listOf("done:orphan:text"), heard)
+    }
+
     @Test fun ignoresOtherAndMalformedEvents() {
         feed("response.output_audio_transcript.delta", "item_id" to "a", "delta" to "x")
         feed("$transcription.delta", "delta" to "x")

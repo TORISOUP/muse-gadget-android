@@ -230,6 +230,8 @@ class RealtimeVoiceCall(
     private val timezone: String? = null,
     private val holdMicDuringReplyTurn: Boolean = false,
     onRemoteCleanupFailed: ((callId: String, bodyBytes: ByteArray) -> Unit)? = null,
+    turnListener: VoiceTurnListener? = null,
+    userSpeechListener: UserSpeechListener? = null,
     private val onEvent: (VoiceCallEvent) -> Unit = {},
 ) : RealtimeCall {
     init {
@@ -293,26 +295,14 @@ class RealtimeVoiceCall(
     private val graceMs = graceTimeoutMs(overallGraceSec)
     private val readyMs = timeoutMs(readyTimeoutSec)
     private val mic = MicInput(micThreshold, collectMicStats, speechTimeoutSec, speechAfterBytes, trackIdleActivity = silenceTimer == null)
-    private val turns = VoiceTurns(onEvent)
+    private val turns = VoiceTurns(onEvent).also { it.listener = turnListener }
+    private val userSpeech: UserSpeech? = userSpeechListener?.let { UserSpeech(it, turns) }
+    private val acceptedCallerItems = LinkedHashSet<String>()
     private val inputStopped = VoiceInputStop()
     val isInputStopped get() = inputStopped.stopped
 
     /** Permanently stop microphone input for this call. Output and control traffic continue. */
     fun stopInput() { inputStopped.stop() }
-
-    /** Register before starting the call. */
-    fun setTurnListener(listener: VoiceTurnListener?) {
-        check(!::playback.isInitialized)
-        turns.listener = listener
-    }
-
-    private var userSpeech: UserSpeech? = null
-
-    /** Register before starting the call. */
-    fun setUserSpeechListener(listener: UserSpeechListener?) {
-        check(!::playback.isInitialized)
-        userSpeech = listener?.let { UserSpeech(it, turns) }
-    }
 
     private val ready = CompletableDeferred<Unit>()
     private val stop = CompletableDeferred<String>()
@@ -441,18 +431,32 @@ class RealtimeVoiceCall(
         return result
     }
 
+    private fun callerEventItem(kind: String, event: JSONObject): String? = when (kind) {
+        "input_audio_buffer.speech_started",
+        "input_audio_buffer.speech_stopped",
+        "conversation.item.input_audio_transcription.delta",
+        "conversation.item.input_audio_transcription.completed",
+        "conversation.item.input_audio_transcription.failed",
+        "hatch.voice.input_suppressed",
+        "hatch.voice.turn_started",
+        -> ReplyGate.identifier(event.opt("item_id"))
+        else -> null
+    }
+
+    private fun rememberAcceptedCallerItem(item: String) {
+        if (item in acceptedCallerItems) return
+        if (acceptedCallerItems.size >= ReplyGate.MAX_IDS) {
+            val it = acceptedCallerItems.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+        acceptedCallerItems.add(item)
+    }
+
     private fun handle(event: JSONObject): Boolean {
         val kind = event.opt("type") as? String ?: throw IOException("Voice event has no type")
-        if (isInputStopped && kind == "input_audio_buffer.speech_started") return true
-        if (kind == "hatch.voice.input_suppressed") {
-            val item = ReplyGate.identifier(event.opt("item_id"))
-            if (item != null) {
-                val fresh = turns.suppress(item)
-                if (fresh && ready.isCompleted) userSpeech?.suppressed(item)
-            }
-        } else if (ready.isCompleted) {
-            userSpeech?.onServerEvent(event)
-        }
         when (kind) {
             "error" -> {
                 val error = requireNotNull(event.optJSONObject("error")) { "Invalid voice error event" }
@@ -465,14 +469,7 @@ class RealtimeVoiceCall(
                 playback.active()
                 ready.complete(Unit)
                 onEvent(VoiceCallEvent.Ready)
-            }
-            "hatch.voice.switch_input_hold" -> {
-                val held = event.opt("held") as? Boolean ?: throw IOException("Invalid input hold event")
-                playback.hold(held)
-            }
-            "input_audio_buffer.speech_started" -> {
-                playback.active()
-                silenceTimer?.speech()
+                return true
             }
             "conversation.item.added" -> {
                 val item = event.optJSONObject("item")
@@ -482,6 +479,31 @@ class RealtimeVoiceCall(
                     require(ready.isCompleted) { "Stop received before voice readiness" }
                     return false
                 }
+            }
+        }
+
+        val callerItem = callerEventItem(kind, event)
+        if (isInputStopped) {
+            if (kind == "input_audio_buffer.speech_started") return true
+            if (callerItem != null && callerItem !in acceptedCallerItems) return true
+        } else if (ready.isCompleted && callerItem != null && kind != "hatch.voice.input_suppressed") {
+            rememberAcceptedCallerItem(callerItem)
+        }
+
+        var freshSuppression: String? = null
+        when (kind) {
+            "hatch.voice.input_suppressed" -> {
+                if (callerItem != null && turns.suppress(callerItem)) {
+                    freshSuppression = callerItem
+                }
+            }
+            "hatch.voice.switch_input_hold" -> {
+                val held = event.opt("held") as? Boolean ?: throw IOException("Invalid input hold event")
+                playback.hold(held)
+            }
+            "input_audio_buffer.speech_started" -> {
+                playback.active()
+                silenceTimer?.speech()
             }
             "hatch.voice.turn_started", "hatch.voice.turn_settled" -> {
                 if (turns.turn(event)) {
@@ -505,6 +527,10 @@ class RealtimeVoiceCall(
         val previous = playback.callerItem
         playback.event(event)
         if (turns.listener != null && previous != playback.callerItem) turns.input(playback.callerItem)
+        if (ready.isCompleted) {
+            if (freshSuppression != null) userSpeech?.suppressed(freshSuppression)
+            else userSpeech?.onServerEvent(event)
+        }
         val pcm = extractAudioFromEvent(event)
         if (pcm != null && pcm.isNotEmpty()) playback.audio(event, pcm, ready.isCompleted, turns.latestResponseId)
         return true
