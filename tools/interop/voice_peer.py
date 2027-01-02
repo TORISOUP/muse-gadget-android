@@ -143,6 +143,8 @@ def verify_voice(kt):
             assert name in half_closed and "retry" not in res, (name, res)
         if name in ("wrong", "missing", "blank", "wrong-type", "bad-session", "wrong-call", "early-sound", "early-stop"):
             assert "Ready" not in res["events"], (name, res)
+    for name in ("wrong", "wrong-call"):
+        assert not any(e.startswith("caller-") for e in actual[name]["events"]), actual[name]
     assert "observer" in actual["ready-observer"]["error"]
     assert "observer" in actual["flush-observer"]["cleanup"]
     assert "NDJSON" in actual["flush-observer"]["error"]
@@ -161,7 +163,9 @@ def verify_voice(kt):
     assert [frame[0] for frame in inputs["finite"] if any(frame)] == [1, 2, 3, 4], actual["finite"]
     assert actual["finite"]["gated"] == 0 and actual["finite"]["sent"] == 4 * 960, actual["finite"]
     assert actual["replies"]["events"] == [
-        "Ready", "ResponseStarted(responseId=r1)", "WorkingChanged(working=true)",
+        "Ready", "caller-delta:discard:part", "caller-suppressed:discard",
+        "caller-started:in", "caller-delta:in:hi", "caller-stopped:in", "caller-done:in:hi",
+        "ResponseStarted(responseId=r1)", "WorkingChanged(working=true)",
         "TranscriptDelta(responseId=r1, text=hello)", "audio:r1:0", "ResponseDone(responseId=r1, status=completed)",
         "ResponseStarted(responseId=r2)", "audio:r1:1", "WorkingChanged(working=false)",
     ], actual["replies"]
@@ -192,9 +196,20 @@ def records(name, cid):
         ready["call_id"] = "foreign"
     stop = dict(type="conversation.item.added", item=dict(type="session_control", name=" stop ", call_id="control"))
     sound = dict(type="continuous_audio_video.delta", response_id="provider", audio_delta={"audio_frames": "AAI="})
+    early = dict(type="conversation.item.input_audio_transcription.delta", item_id="early", delta="unconfirmed")
+    if name in ("wrong", "wrong-call"):
+        return line(early) + line(ready)
     if name == "replies":
+        suppressed = dict(type="hatch.voice.input_suppressed", item_id="discard")
         return b"".join(map(line, [
-            ready, dict(type="input_audio_buffer.speech_started", item_id="in"),
+            early, ready,
+            dict(type="conversation.item.input_audio_transcription.delta", item_id="discard", delta="part"),
+            suppressed, suppressed,
+            dict(type="conversation.item.input_audio_transcription.completed", item_id="discard", transcript="late"),
+            dict(type="input_audio_buffer.speech_started", item_id="in"),
+            dict(type="conversation.item.input_audio_transcription.delta", item_id="in", delta="hi"),
+            dict(type="input_audio_buffer.speech_stopped", item_id="in"),
+            dict(type="conversation.item.input_audio_transcription.completed", item_id="in", transcript="hi"),
             dict(type="response.created", response=dict(id="r1")),
             dict(type="response.output_audio_transcript.delta", delta="hello"), sound,
             dict(type="hatch.voice.turn_started", submission_message_id="a", item_id="in"),

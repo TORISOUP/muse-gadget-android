@@ -85,4 +85,8 @@ suspend fun talk(store: GadgetStateStore, vmId: String, threadId: String?): Stri
 ## 音声ターン制御と返答ポーズ中の半二重保持
 
 - `RealtimeVoiceCall` の開始前に `setTurnListener(VoiceTurnListener)` を登録すると、有効な発話が受理された時点で `onInputCommitted(VoiceTurn)`、対象ターンの処理と可聴音声の再生が完了した時点で `onPlaybackCompleted(VoiceTurn)` を受け取れる。送信 ID が明示された別の入力への応答が完了しても、現在のターンの完了として誤通知しない。`stopInput()` は通話接続と音声出力を維持したまま以降の音声入力取得・送信を停止する（録音デバイスの解放は呼び出し側で行う）。
+- `RealtimeVoiceCall` の開始前に `setUserSpeechListener(UserSpeechListener)` を登録すると、利用者の発話の開始と終了、逐次の文字起こし（`onTranscriptDelta`）、確定した全文（`onTranscriptDone`、認識できなければ空文字）を受け取れる。通話先を確認して `VoiceCallEvent.Ready` を通知した後から有効になる。登録しなければ従来と同じ動作になる。
+  - 字幕はサーバーの `itemId` ごとに管理する。次の発話や Muse の返答が始まった後や `stopInput()` 後にも、前の発話の全文が届くことがある。確定した字幕に後から差分を追加することはない。
+  - `onSpeechSuppressed(itemId)` を受け取ったら、その ID の字幕だけを確定済みでも取り消す。抑制された発話の続きや全文は通知しない。
+  - コールバックは通話の受信処理中に同期的に呼び出される。重い処理は別に実行する。コールバックから例外が伝わると通話が終了する。
 - `RealtimeVoiceCall(..., holdMicDuringReplyTurn = true)` を指定すると、返答開始から終了まで文間の短い無音ポーズ中も半二重マイクゲートと `speaking` 状態を保持する（終了通知欠落時は 3 秒静穏で自動解除し、全二重や `bargeIn()` 割り込みは維持する）。

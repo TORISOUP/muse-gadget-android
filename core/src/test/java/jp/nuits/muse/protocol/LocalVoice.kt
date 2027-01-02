@@ -85,6 +85,13 @@ internal fun exerciseVoice(p: JSONObject): JSONObject = runBlocking {
                 if (name == "flush-observer" && event is VoiceCallEvent.PlaybackFlushed) error("observer")
                 if (name == "ready-observer" && event is VoiceCallEvent.Ready) error("observer")
             }
+            call.setUserSpeechListener(object : UserSpeechListener {
+                override fun onSpeechSuppressed(itemId: String) { events.put("caller-suppressed:$itemId") }
+                override fun onSpeechStarted(itemId: String) { events.put("caller-started:$itemId") }
+                override fun onSpeechStopped(itemId: String) { events.put("caller-stopped:$itemId") }
+                override fun onTranscriptDelta(itemId: String, text: String) { events.put("caller-delta:$itemId:$text") }
+                override fun onTranscriptDone(itemId: String, text: String) { events.put("caller-done:$itemId:$text") }
+            })
             try {
                 val reason = if (name == "cancel") {
                     val task = async { call.run(input, sink) }
