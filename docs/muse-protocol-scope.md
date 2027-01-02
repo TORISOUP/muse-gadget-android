@@ -81,6 +81,7 @@ uv run --frozen --project tools/interop python tools/interop/contracts.py $env:M
 
 - `linux_reference.py` で公式 Service の VM 起動間隔、所有者交代、再試行、接続アプリ ID を照合する。公式 `LiveUsers` と `LiveReplies` の購読結果を投稿ごとに比較し、公式 `VideoCall.run` を同じ模擬メディアサーバーに接続する。
 - `voice_peer.py` で通話の指定先、準備応答、入力保留、音声と字幕の順序、通話終了とストリームの読み切りを検証する。会話先が違う場合や準備前に停止した場合も同じ応答を公式 `VoiceCall.run` に渡して比較する。
+- Linux の `Voice downlink PCM` は、受信した PCM と再生キューに入った PCM を区別するデバッグログ。通信形式と再生条件は変わらないため、Android では音声の再生結果を照合し、ログ用の集計は移植しない。
 - `chat_peer.py` で親 ID のないメインの応答、新規スレッド作成、履歴照合中の追加応答、WAV と画像の送信、TTS の HTTP 404 時の切り替えを検証する。`sendAndWait` の送信状態、部分回答、空回答、タスク失敗、VM 側の履歴ページ・範囲取得・分割アップロードも確認する。2 MiB の音声・画像はそれぞれ 16 KiB 以下の断片から復元し、送信前のデータと比較する。追質問と過去ターンの除外は上流 Python とイベントごとに照合する。
 - `avatar_peer.py` で Range 応答の欠落・不一致、サイズ超過、転送途中の変更が既存ファイルと更新番号を上書きしないことを確認する。
 - `video_peer.py` で TCP と UDP の接続、接続中の中止、切断要求、キャンセル、相手の BYE、無音による終了を検証する。各通話についてメディアの解放と終了要求の回数を確認する。

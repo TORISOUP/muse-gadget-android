@@ -583,6 +583,10 @@ def verify_turns(kt: KotlinHelper) -> None:
         live("message.assistant", "assistant-msg-r4", "u4", display_text="fixed"),
         live("message.assistant", "r4", "u4", display_text=""),
         live("task.status", parent="u4", status="completed"),
+        {"op": "retire"}, {"op": "open", "owns_chat": False}, {"op": "ack", "ack": "u5"},
+        live("task.status", reply_to_message_id=["u5"], status="completed"),
+        live("delta.message_done", "r5", reply_to_message_id={"id": "u5"}, content="Hi"),
+        live("agent.status", reply_to_message_id=123, activity_code="working", activity_text="Busy"),
     ]
     scope = ReplayScope()
     expected = []
@@ -591,7 +595,7 @@ def verify_turns(kt: KotlinHelper) -> None:
         ack = {"message_id": step.get("ack"), "is_thread": True, "session_id": "side"}
         changes = []
         if op == "open":
-            turn = MuseTurn("side", owns_chat=True, replay_scope=scope,
+            turn = MuseTurn("side", owns_chat=step.get("owns_chat", True), replay_scope=scope,
                             ignore_parentless_until=time.monotonic() + step.get("ignore", 0) / 1000)
         elif op == "event":
             changes = turn.feed(step["value"])
